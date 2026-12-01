@@ -29,22 +29,6 @@
       <COND (<G=? <LENGTH .BUF> .MAX-HEADER-BYTES>
              <RETURN '#FALSE ("HEADER-TOO-LARGE")>)>>>>
 
-<DEFINE SERVER-HANDLE-PARSED (REQ)
-  <COND (<GASSIGNED? APP-HANDLE-REQUEST>
-         <APP-HANDLE-REQUEST .REQ>)
-        (T
-         <PROG ((METHOD <NTH .REQ 1>) (PATH <NTH .REQ 3>) (HEAD? <=? <NTH .REQ 1> "HEAD">))
-           <COND (<AND <=? .PATH "/"> <OR <=? .METHOD "GET"> <=? .METHOD "HEAD">>>
-                  <HTTP-BUILD-RESPONSE "200 OK" "text/plain; charset=utf-8"
-                                       "hello from MDL" "" .HEAD?>)
-                 (<=? .PATH "/">
-                  <HTTP-BUILD-RESPONSE "405 Method Not Allowed" "text/plain; charset=utf-8"
-                                       "Method Not Allowed"
-                                       <STRING "Allow: GET, HEAD" ,HTTP-CRLF> .HEAD?>)
-                 (T
-                  <HTTP-BUILD-RESPONSE "404 Not Found" "text/plain; charset=utf-8"
-                                       "Not Found" "" .HEAD?>)>>)>>
-
 <DEFINE HANDLE-CONNECTION-BODY (CONN)
   <PROG ((RAW <READ-HTTP-REQUEST .CONN
                                  ,HTTP-MAX-HEADER-BYTES
@@ -66,7 +50,7 @@
                   <SET HEAD-ONLY? <AND <G=? <LENGTH .REQ> 2> <=? <NTH .REQ 2> "HEAD">>>
                   <SET RESP <HTTP-ERROR-RESPONSE .REASON .HEAD-ONLY?>>)
                  (T
-                  <SET RESP <SERVER-HANDLE-PARSED .REQ>>)>
+                  <SET RESP <APP-HANDLE-REQUEST .REQ>>)>
            <SET WRES <TCP-WRITE .CONN .RESP ,HTTP-WRITE-TIMEOUT-MS>>)>
     <COND (<NOT .WRES>
            <PRINC "Write failed or timed out">

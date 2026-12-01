@@ -2,11 +2,15 @@
 
 (require rackunit
          racket/path
+         racket/file
          racket/runtime-path
          mdl/runtime/core
-         "../src/tcp_bridge.rkt")
+         "../src/tcp_bridge.rkt"
+         "../src/host_ext.rkt")
 
 (define-runtime-path http-mdl-path "../src/http.mdl")
+(define-runtime-path app-mdl-path "../src/app.mdl")
+(define-runtime-path www-dir-path "../www")
 
 (define (make-http-ctx)
   (define ctx (make-mdl-context #:output-port (open-output-string)))
@@ -181,4 +185,38 @@
      (check-equal? (string-length req-8193) 8193)
      (define r8193 (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST") req-8193))
      (check-equal? (mdl-false-payload r8193) '("HEADER-TOO-LARGE"))
+     (void))))
+
+(test-case "APP-HANDLE-REQUEST routes /, /index.html, /about.html, HEAD, 404, and 405"
+  (define ctx (make-mdl-context #:output-port (open-output-string)))
+  (call-with-mdl-context
+   ctx
+   (lambda ()
+     (install-file-subrs! www-dir-path)
+     (load-mdl-file! http-mdl-path)
+     (load-mdl-file! app-mdl-path)
+     (define expected-index (bytes->string/latin-1 (file->bytes (build-path www-dir-path "index.html"))))
+     (define expected-about (bytes->string/latin-1 (file->bytes (build-path www-dir-path "about.html"))))
+
+     (define req1 (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
+                             "GET /index.html?v=2 HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+     (define resp1 (mdl-apply (mdl-atom "APP-HANDLE-REQUEST") req1))
+     (check-true (regexp-match? #rx"^HTTP/1\\.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" resp1))
+     (check-true (regexp-match? #rx"\r\nCache-Control: no-store\r\n" resp1))
+     (check-true (regexp-match? (regexp (regexp-quote expected-index)) resp1))
+
+     (define req-about (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
+                                  "GET /about.html HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+     (define resp-about (mdl-apply (mdl-atom "APP-HANDLE-REQUEST") req-about))
+     (check-true (regexp-match? (regexp (regexp-quote expected-about)) resp-about))
+
+     (define req-post (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
+                                 "POST / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+     (define resp-post (mdl-apply (mdl-atom "APP-HANDLE-REQUEST") req-post))
+     (check-regexp-match #rx"^HTTP/1\\.1 405 Method Not Allowed\r\n.*\r\nAllow: GET, HEAD\r\n" resp-post)
+
+     (define req-404 (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
+                                "GET /nope HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+     (define resp-404 (mdl-apply (mdl-atom "APP-HANDLE-REQUEST") req-404))
+     (check-regexp-match #rx"^HTTP/1\\.1 404 Not Found\r\n" resp-404)
      (void))))

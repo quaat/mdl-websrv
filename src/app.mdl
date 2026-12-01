@@ -1,0 +1,67 @@
+#lang mdl
+
+;"Website-specific explicit routing and file-backed HTML dispatch in MDL."
+
+<SETG APP-MAX-DOC-BYTES 1048576>
+
+<DEFINE APP-ROUTE-FILE (PATH)
+  <COND (<OR <=? .PATH "/"> <=? .PATH "/index.html">> "index.html")
+        (<=? .PATH "/about.html"> "about.html")
+        (T %<>)>>
+
+<DEFINE APP-HANDLE-REQUEST (REQ)
+  <PROG ((METHOD <NTH .REQ 1>)
+         (PATH <NTH .REQ 3>)
+         (HEAD? <=? <NTH .REQ 1> "HEAD">)
+         FILENAME CONTENT REASON)
+    <SET FILENAME <APP-ROUTE-FILE .PATH>>
+    <COND (<NOT .FILENAME>
+           <HTTP-BUILD-RESPONSE "404 Not Found"
+                                "text/plain; charset=utf-8"
+                                "Not Found"
+                                ""
+                                .HEAD?>)
+          (<AND <N=? .METHOD "GET"> <N=? .METHOD "HEAD">>
+           <HTTP-BUILD-RESPONSE "405 Method Not Allowed"
+                                "text/plain; charset=utf-8"
+                                "Method Not Allowed"
+                                <STRING "Allow: GET, HEAD" ,HTTP-CRLF>
+                                .HEAD?>)
+          (T
+           <SET CONTENT <FILE-READ-BYTES .FILENAME ,APP-MAX-DOC-BYTES>>
+           <COND (<NOT .CONTENT>
+                  <SET REASON <COND (<AND <TYPE? .CONTENT FALSE> <G=? <LENGTH .CONTENT> 1>>
+                                     <NTH .CONTENT 1>)
+                                    (T "READ-ERROR")>>
+                  <COND (<=? .REASON "NOT-FOUND">
+                         <HTTP-BUILD-RESPONSE "404 Not Found"
+                                              "text/plain; charset=utf-8"
+                                              "Not Found"
+                                              ""
+                                              .HEAD?>)
+                        (T
+                         <PRINC "Document read failed for ">
+                         <PRINC .FILENAME>
+                         <PRINC ": ">
+                         <PRINC .REASON>
+                         <CRLF>
+                         <HTTP-BUILD-RESPONSE "500 Internal Server Error"
+                                              "text/plain; charset=utf-8"
+                                              "Internal Server Error"
+                                              ""
+                                              .HEAD?>)>)
+                 (<NOT <BYTES-UTF8-VALID? .CONTENT>>
+                  <PRINC "Document UTF-8 validation failed for ">
+                  <PRINC .FILENAME>
+                  <CRLF>
+                  <HTTP-BUILD-RESPONSE "500 Internal Server Error"
+                                       "text/plain; charset=utf-8"
+                                       "Internal Server Error"
+                                       ""
+                                       .HEAD?>)
+                 (T
+                  <HTTP-BUILD-RESPONSE "200 OK"
+                                       "text/html; charset=utf-8"
+                                       .CONTENT
+                                       <STRING "Cache-Control: no-store" ,HTTP-CRLF>
+                                       .HEAD?>)>)>>>
