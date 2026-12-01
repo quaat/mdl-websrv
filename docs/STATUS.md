@@ -18,8 +18,8 @@
 | G2 | MDL-controlled networking | PASS | [G2-tcp-networking.md](evidence/G2-tcp-networking.md) |
 | G3 | HTTP service | PASS | [G3-http-service.md](evidence/G3-http-service.md) |
 | G4 | Application reliability & review | PASS | [G4-reliability.md](evidence/G4-reliability.md), [G4-independent-review.md](evidence/G4-independent-review.md) |
-| G5 | Delivery acceptance | IN_PROGRESS | — |
+| G5 | Delivery acceptance | PASS | [G5-delivery-acceptance.md](evidence/G5-delivery-acceptance.md) |
 
 ## Next Action
 
-Finalize `README.md`, run `make check` and live port 9890 verification, record Gate G5 evidence, and deliver final report.
+All delivery gates (G0–G5) pass. Ready for maintainer review/run via `make run`.
