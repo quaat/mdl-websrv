@@ -15,11 +15,11 @@
 |---|---|---|---|
 | G0 | Architecture feasibility | PASS | [G0-feasibility.md](evidence/G0-feasibility.md) |
 | G1 | MDL application execution | PASS | [G1-mdl-execution.md](evidence/G1-mdl-execution.md) |
-| G2 | MDL-controlled networking | IN_PROGRESS | — |
-| G3 | HTTP service | NOT RUN | — |
+| G2 | MDL-controlled networking | PASS | [G2-tcp-networking.md](evidence/G2-tcp-networking.md) |
+| G3 | HTTP service | IN_PROGRESS | — |
 | G4 | Application reliability & review | NOT RUN | — |
 | G5 | Delivery acceptance | NOT RUN | — |
 
 ## Next Action
 
-Implement Phase 2 (`src/tcp_bridge.rkt` and `tests/tcp_bridge_test.rkt`) and verify Gate G2.
+Implement Phase 3 (`src/http.mdl`, `src/server.mdl`, `src/main.rkt`) and verify Gate G3 on port 9890.
