@@ -21,7 +21,7 @@ run:
 	@$(RACKET) src/main.rkt --host $(HOST) --port $(PORT)
 
 test:
-	@$(RACO) test tests/tcp_bridge_test.rkt tests/http_unit_test.rkt tests/integration_test.rkt
+	@$(RACO) test tests/tcp_bridge_test.rkt tests/http_unit_test.rkt tests/file_feasibility_test.rkt tests/integration_test.rkt
 
 check: setup
 	@$(RACKET) src/hello_check.mdl | grep -qx "hello from MDL"

@@ -26,11 +26,11 @@
 |---|---|---|---|
 | H0 | Baseline and reproducibility | PASS | [H0-baseline-reproducibility.md](evidence/H0-baseline-reproducibility.md), [phase2-review-disposition.md](reviews/phase2-review-disposition.md) |
 | H1 | HTTP and network hardening | PASS | [H1-http-network-hardening.md](evidence/H1-http-network-hardening.md) |
-| H2 | Byte representation and file-access feasibility | IN_PROGRESS | — |
-| H3 | File-backed HTML application | NOT RUN | — |
+| H2 | Byte representation and file-access feasibility | PASS | [H2-byte-and-file-feasibility.md](evidence/H2-byte-and-file-feasibility.md) |
+| H3 | File-backed HTML application | IN_PROGRESS | — |
 | H4 | Adversarial reliability and review | NOT RUN | — |
 | H5 | Reproducible delivery | NOT RUN | — |
 
 ## Next Action
 
-Implement Gate H2: native MDL file-access feasibility experiments, `FILE-READ-BYTES` + `BYTES-UTF8-VALID?` in `src/host_ext.rkt`, `ADR-0007`, and `tests/file_feasibility_test.rkt`.
+Implement Gate H3: `src/app.mdl`, `www/index.html`, `www/about.html`, update `src/server.mdl` and `src/main.rkt` (`--doc-root`), add `ADR-0008`, and verify file-backed HTML serving & live updates.
