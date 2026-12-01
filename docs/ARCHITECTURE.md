@@ -2,26 +2,28 @@
 
 ## Overview
 
-`mdl-websrv` demonstrates an HTTP/1.1 service whose application logic, request parsing, dispatch, response formatting, and server accept loop are written in MDL (`#lang mdl`), executing on the `mdl-racket` runtime. Racket provides only the minimal OS TCP socket primitives and process lifecycle wrapper.
+`mdl-websrv` is a sequential, connection-close HTTP/1.1 file-backed HTML web server written in `#lang mdl` executing on `mdl-racket`. Racket provides only low-level OS primitives (TCP sockets, monotonic milliseconds, bounded regular-file reads, UTF-8 byte validation, CLI flags, and custodian cleanup).
 
 ```text
-HTTP client (curl / browser)
+HTTP client (browser / curl)
     |
     | TCP / HTTP (127.0.0.1:9890)
     v
-Racket TCP Bridge (src/tcp_bridge.rkt + src/main.rkt)
-    |  - Host TCP primitives: TCP-LISTEN, TCP-LISTENER-PORT, TCP-ACCEPT,
-    |    TCP-READ, TCP-WRITE, TCP-CLOSE, TCP-CLOSE-LISTENER
-    |  - NEWTYPE handles: TCP-LISTENER, TCP-CONN (PRIMTYPE FIX)
-    |  - Custodian & SIGINT/Ctrl+C cleanup
+Racket Host Interop Layer
+    |-- src/tcp_bridge.rkt : TCP-LISTEN, TCP-LISTENER-PORT, TCP-ACCEPT,
+    |                        TCP-READ, TCP-WRITE (bounded), TCP-CLOSE,
+    |                        TCP-CLOSE-LISTENER; NEWTYPE TCP-LISTENER / TCP-CONN
+    |-- src/host_ext.rkt   : CLOCK-MONOTONIC-MS, FILE-READ-BYTES (lstat S_IFREG),
+    |                        BYTES-UTF8-VALID?
+    |-- src/main.rkt       : --host, --port, --doc-root, custodian & SIGINT cleanup
     v
-MDL Server & HTTP Application (src/server.mdl + src/http.mdl)
-    |
-    +-- START-SERVER (accept loop, readiness output)
-    +-- HANDLE-CONNECTION / READ-HTTP-REQUEST (bounded read, timeout, close)
-    +-- HTTP-PARSE-REQUEST (CRLFCRLF framing, request line & header validation)
-    +-- HTTP-DISPATCH (GET / -> 200, POST / -> 405, unknown -> 404, bad -> 400)
-    +-- HTTP-BUILD-RESPONSE (CRLF headers, dynamic Content-Length, "hello from MDL")
+MDL Application Layer
+    |-- src/server.mdl     : START-SERVER, HANDLE-CONNECTION (UNWIND + TCP-CLOSE),
+    |                        READ-HTTP-REQUEST (8192 B cap, 2s idle / 5s total deadline)
+    |-- src/http.mdl       : RFC 9110/9112 parser, tchar tokens, Host & framing checks,
+    |                        query splitting, HEAD, CRLF & byte Content-Length serializer
+    |-- src/app.mdl        : Explicit routes (/ , /index.html , /about.html) -> www/*.html,
+                             per-request FILE-READ-BYTES, Cache-Control: no-store
 ```
 
 ## MDL vs. Racket Boundary
@@ -29,22 +31,33 @@ MDL Server & HTTP Application (src/server.mdl + src/http.mdl)
 | Responsibility | Layer | Rationale |
 |---|---|---|
 | TCP socket bind/accept/read/write/close | Racket (`src/tcp_bridge.rkt`) | Historical MDL (`mdl-racket`) has no TCP socket built-ins |
-| Process CLI flags, stdout line buffering, custodian/SIGINT shutdown | Racket (`src/main.rkt`) | OS process & signal handling |
-| Loading `#lang mdl` files into a fresh `mdl-context` | Racket (`src/tcp_bridge.rkt`) | Host module/namespace orchestration |
-| Listener startup error reporting & accept loop | MDL (`src/server.mdl`) | Server lifecycle owned by MDL |
-| Bounded request accumulation & connection close | MDL (`src/server.mdl`) | Connection management owned by MDL |
-| HTTP request parsing & syntax validation | MDL (`src/http.mdl`) | Protocol interpretation in MDL |
-| Method/path routing (`GET /`, `404`, `405`, `400`) | MDL (`src/http.mdl`) | Dispatch logic in MDL |
-| HTTP response serialization & `hello from MDL` payload | MDL (`src/http.mdl`) | Application logic & payload in MDL |
+| Monotonic millisecond elapsed time | Racket (`src/host_ext.rkt`) | MDL `TIME` is a call counter; `GETTIMEDATE` has 1 s resolution |
+| Bounded regular-file byte read & UTF-8 check | Racket (`src/host_ext.rkt`) | Native `OPEN`/`READSTRING` require static SHA-256 allowlist, strip `!`, reject UTF-8 |
+| CLI flags, relative `www/` resolution, custodian/SIGINT | Racket (`src/main.rkt`) | OS process & signal lifecycle |
+| Accept loop, idle/absolute deadlines, `UNWIND` close | MDL (`src/server.mdl`) | Server lifecycle & deadline policy owned by MDL |
+| RFC 9110/9112 request parsing, Host & framing checks | MDL (`src/http.mdl`) | Protocol interpretation owned by MDL |
+| Explicit route table, MIME/status selection, `no-store` | MDL (`src/app.mdl`) | Website routing & content policy owned by MDL |
+| Byte `Content-Length` (`<LENGTH .BODY>`) & CRLF serialization | MDL (`src/http.mdl`) | Symmetrical Latin-1 byte-string representation (`ADR-0005`) |
 
-## Historical MDL vs. Modern Extensions
+## Byte-Preserving Representation (`ADR-0005`)
 
-- **Historical MDL facilities used:** `DEFINE`, `PROG`, `REPEAT`, `RETURN`, `COND`, `AND`, `OR`, `NOT`, `SET`, `SETG`, `LVAL`, `GVAL`, `NEWTYPE`, `CHTYPE`, `TYPE`, `STRING`, `SUBSTRUC`, `MEMBER`, `REST`, `NTH`, `LENGTH`, `ASCII`, `UNPARSE`, `PRINC`, `CRLF`, `=?`, `N=?`, `L?`, `G?`, `G=?`, `#FALSE`, `VECTOR`.
-- **Modern host extensions:** `TCP-LISTENER` and `TCP-CONN` (`NEWTYPE`s over `FIX`) and the seven `TCP-*` SUBRs registered via `mdl-define-subr!`.
+All network and file strings use a 1-to-1 Latin-1 byte-to-character mapping (`0..255`). Consequently:
+- Native MDL `<LENGTH .BODY>` equals exact transmitted octet count (including UTF-8 sequences like `æ`, `ø`, `å`, `—`, `🚀`).
+- `<!DOCTYPE html>`, literal `!`, HTML entities, and LF/CRLF line endings pass through without re-encoding.
+- `TCP-WRITE` rejects characters `> 255` with an explicit error, preventing accidental double UTF-8 encoding.
+- `BYTES-UTF8-VALID?` verifies UTF-8 validity before serving `Content-Type: text/html; charset=utf-8`.
 
-## Robustness & Resource Management
+## Intentional HTTP Protocol Restrictions
 
-- **Loopback default:** Binds `127.0.0.1:9890` by default.
-- **Bounded reads & timeouts:** `READ-HTTP-REQUEST` limits request headers/body buffered to `8192` bytes and enforces a `2000 ms` per-read timeout via `TCP-READ`.
-- **Binary-safe decoding:** `TCP-READ` decodes raw socket bytes with `bytes->string/latin-1` (total 1-to-1 byte-to-char mapping), ensuring invalid UTF-8 bytes reach MDL's parser as `400 Bad Request` rather than throwing host decoding errors.
-- **Resource cleanup:** MDL closes every accepted connection after handling (`TCP-CLOSE`) and closes the listener on loop exit (`TCP-CLOSE-LISTENER`). `src/main.rkt` wraps execution in a Racket custodian, `dynamic-wind`, and `exn:break?` handler so `Ctrl+C` cleanly releases all sockets.
+- Sequential, single-connection loop; `Connection: close` only (no persistent connections or pipelining).
+- Origin-form request-targets (`/path[?query]`, no `#` fragment) over `HTTP/1.1` (`Host` required, single, valid; port `0..65535`; bracketed IPv6 requires `:`) or `HTTP/1.0` (`Host` optional).
+- Header names validated as RFC 9110 `tchar+` (case-insensitive); `obs-fold` rejected (`400`); header values restricted to printable ASCII (`32..126`) and HTAB (`9`) (strict ASCII-only header policy rejecting `obs-text`).
+- Maximum request header block: `8192` bytes inclusive of terminating `\r\n\r\n` (`431 Request Header Fields Too Large` when exceeded or `>= 8192` non-terminated bytes arrive).
+- Framing: `Transfer-Encoding` -> `501`, `TE`+`Content-Length` -> `400`, duplicate/invalid `CL` -> `400`, non-zero `CL` -> `413 Content Too Large`, `Upgrade` -> `501`.
+- Deadlines: `2000 ms` idle read timeout, `5000 ms` absolute request-header deadline (`408 Request Timeout` on partial/slow-trickle timeout; silent 0-byte timeout closes quietly), `5000 ms` absolute write deadline (`write-bytes-avail*` + `tcp-abandon-port`).
+
+## Document-Root Policy & Trust Model
+
+- Explicit route table in `src/app.mdl` maps only `/`, `/index.html`, and `/about.html` to `index.html` and `about.html` (`APP-MAX-DOC-BYTES = 1048576`).
+- `FILE-READ-BYTES` independently rejects path separators, `..`, leading `.`, symlinks, directories, and FIFOs/devices (`lstat` `S_IFREG`), verifies file identity across open, and caps reads at `max-bytes + 1`.
+- Default `www/` is resolved relative to `src/main.rkt` (`define-runtime-path`) and must be maintained by a trusted local operator.

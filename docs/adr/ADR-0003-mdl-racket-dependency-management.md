@@ -2,7 +2,7 @@
 
 ## Context
 
-`raco pkg show` shows that `mdl-racket` is not installed as a global or user-scoped Racket package; it lives as a sibling checkout at `/home/thomas/project/quaat/mdl-racket`. Additionally, `mdl-racket` has a pre-existing unstaged modification in `mdl/lang/reader.rkt` and must remain untouched.
+`raco pkg show` shows that `mdl-racket` is not installed as a global or user-scoped Racket package; it lives as a sibling checkout at `../mdl-racket`. Additionally, `mdl-racket` has a pre-existing unstaged modification in `mdl/lang/reader.rkt` and must remain untouched.
 
 ## Alternatives
 

@@ -1,24 +1,33 @@
-# `mdl-websrv` — An HTTP/1.1 Web Server Written in MDL
+# `mdl-websrv` — A File-Backed HTML Web Server Written in MDL
 
-`mdl-websrv` is a minimal, functional HTTP/1.1 web server written in the **MDL** programming language (MIT's 1970s Lisp-descended language, famously used to write the original mainframe *Zork*) running on [`mdl-racket`](../mdl-racket).
+`mdl-websrv` is a small, file-backed HTTP/1.1 HTML web server written in the **MDL** programming language (MIT's 1970s Lisp-descended language, used for original mainframe *Zork*) running on [`mdl-racket`](https://github.com/quaat/mdl-racket).
 
-It demonstrates MDL as a network-connected application language: server startup, the accept loop, bounded connection reading, HTTP request parsing and validation, method/path dispatch, HTTP response serialization, and the `"hello from MDL"` payload are all implemented in `#lang mdl` ([src/http.mdl](src/http.mdl) and [src/server.mdl](src/server.mdl)). Racket provides only the minimal TCP socket primitives and process lifecycle wrapper.
+It demonstrates MDL as a network-connected application language serving editable HTML5 pages (`www/index.html` and `www/about.html`) on `127.0.0.1:9890`: HTTP request parsing, RFC 9110/9112 header/framing validation, monotonic request deadlines, explicit routing, `Content-Length` calculation, and HTTP response serialization all execute in `#lang mdl`. Racket supplies only low-level OS primitives (TCP sockets, monotonic clock, bounded regular-file byte reads, UTF-8 validation, CLI flags, and custodian cleanup).
 
 ## Relationship to `mdl-racket`
 
 - `mdl-racket` is consumed **read-only** via `PLTCOLLECTS` (`MDL_RACKET_DIR ?= ../mdl-racket`) without requiring global `raco pkg install`.
-- No files in `mdl-racket` are modified by this project.
+- No files in `mdl-racket` are modified.
 
 ## Prerequisites
 
 - **Racket** (tested on `v9.3 [cs]`)
 - **GNU Make** (tested on `4.4.1`)
 - **`curl`** (tested on `8.14.1`)
-- Sibling checkout of `mdl-racket` at `../mdl-racket` (tested at commit `c75c232cd2d05177ac9605525158b89eb42295c4`)
+- Clean sibling checkout of `mdl-racket` at `../mdl-racket` (verified against commit `c75c232cd2d05177ac9605525158b89eb42295c4`)
+
+Clean-checkout setup example:
+
+```bash
+git clone https://github.com/quaat/mdl-racket.git ../mdl-racket
+git -C ../mdl-racket checkout c75c232cd2d05177ac9605525158b89eb42295c4
+cd mdl-websrv
+make check
+```
 
 ## Quick Start
 
-Verify the toolchain and compile Racket modules:
+Verify prerequisites and compile Racket modules:
 
 ```bash
 make setup
@@ -30,11 +39,13 @@ Start the server in the foreground on `http://127.0.0.1:9890`:
 make run
 ```
 
-Or run directly with Racket (without `make`):
+Or run directly with Racket using a portable dependency path:
 
 ```bash
-PLTCOLLECTS="/home/thomas/project/quaat/mdl-racket:" racket src/main.rkt
+PLTCOLLECTS="$(cd ../mdl-racket && pwd):" racket src/main.rkt
 ```
+
+Optional CLI flags: `--host <addr>` (default `127.0.0.1`), `--port <port>` (default `9890`, `0` for ephemeral), `--doc-root <dir>` (default `../www` relative to `src/main.rkt`).
 
 Wait for the readiness line:
 
@@ -42,138 +53,129 @@ Wait for the readiness line:
 MDL HTTP server listening on http://127.0.0.1:9890
 ```
 
-Stop the server cleanly with `Ctrl+C` (`SIGINT`), which prints `Shutting down MDL HTTP server...` and releases the listening socket.
+Stop the server cleanly with `Ctrl+C` (`SIGINT`), which prints `Shutting down MDL HTTP server...` and releases all sockets.
 
-## Calling the Server
+## Calling and Verifying the Server
 
-Using `curl`:
+Verify byte-identical file-backed serving of `www/index.html`:
 
 ```bash
-curl --fail --silent --show-error http://localhost:9890/
+curl --fail --silent --show-error \
+    http://localhost:9890/ \
+    --output /tmp/mdl-index-response.html
+
+cmp www/index.html /tmp/mdl-index-response.html
 ```
 
-Response body (exact 14 bytes, no trailing newline):
+Inspect response headers and test internal links (`/` and `/about.html`):
 
-```text
-hello from MDL
+```bash
+curl -i --fail --silent --show-error http://localhost:9890/
+curl -I --fail --silent --show-error http://localhost:9890/
+curl -i --fail --silent --show-error http://localhost:9890/about.html
 ```
 
-Full HTTP response (`curl -i http://localhost:9890/`):
+Expected headers on `GET /` and `GET /about.html`:
 
 ```http
 HTTP/1.1 200 OK
-Content-Type: text/plain; charset=utf-8
-Content-Length: 14
+Content-Type: text/html; charset=utf-8
+Content-Length: <exact file bytes>
+Cache-Control: no-store
 Connection: close
-
-hello from MDL
 ```
 
-You can also open `http://localhost:9890/` in a web browser.
+Open `http://localhost:9890/` in a browser to view the rendered page, navigate to `/about.html` and back, or edit `www/index.html` and reload to observe live updates without restarting.
 
-Supported routes and error responses:
+Implemented routes and status responses:
 
-| Request | Status | Notes |
+| Request / Condition | Status | Notes |
 |---|---|---|
-| `GET /` | `200 OK` | Exact body `hello from MDL` (`HTTP/1.0` & `HTTP/1.1`) |
-| `GET /unknown` | `404 Not Found` | Unknown path |
-| `POST /` (non-`GET` on `/`) | `405 Method Not Allowed` | Includes `Allow: GET` header |
-| Malformed / oversized / incomplete | `400 Bad Request` | Rejects bad syntax, bare newlines, > 8192-byte headers |
+| `GET /`, `GET /index.html`, `GET /index.html?v=2` | `200 OK` | Reads `www/index.html` on every request |
+| `GET /about.html` | `200 OK` | Reads `www/about.html` on every request |
+| `HEAD` on any route | Same metadata as `GET` | Exact `Content-Length`, empty body |
+| `GET /unknown` or traversal paths | `404 Not Found` | Explicit route allowlist only |
+| `POST /` (non-`GET`/`HEAD` on mapped route) | `405 Method Not Allowed` | Includes `Allow: GET, HEAD` |
+| Malformed syntax, bad `Host`, `obs-fold` | `400 Bad Request` | Strict ASCII headers, `HTTP/1.1` `Host` required |
+| Partial / slow-trickle timeout (`> 5s` deadline) | `408 Request Timeout` | Silent 0-byte timeout closes quietly |
+| Non-zero `Content-Length` | `413 Content Too Large` | No request-body handling |
+| Request headers `> 8192` bytes | `431 Request Header Fields Too Large` | Inclusive of `\r\n\r\n` |
+| `Transfer-Encoding` or `Upgrade` | `501 Not Implemented` | `TE` + `CL` together yields `400` |
+| Oversized (`> 1 MiB`), symlink, FIFO, invalid UTF-8 | `500 Internal Server Error` | No host paths or stack traces disclosed |
 
 ## Running Tests
 
-Run the unit and integration test suites:
-
 ```bash
-make test
-```
-
-Run the full verification suite (`setup`, standalone `#lang mdl` check, and all tests):
-
-```bash
-make check
-```
-
-Clean generated `compiled/` artifacts:
-
-```bash
-make clean
+make test    # Run tcp_bridge, http_unit, file_feasibility, and integration tests
+make check   # Run setup, standalone #lang mdl hello_check, and make test
+make clean   # Remove compiled/ directories
 ```
 
 ## Architecture
 
 ```text
-HTTP client (curl / browser)
+HTTP client (browser / curl)
     |
     | TCP / HTTP (127.0.0.1:9890)
     v
-Racket Host Layer (src/tcp_bridge.rkt, src/main.rkt)
-    |  - TCP-LISTEN, TCP-LISTENER-PORT, TCP-ACCEPT,
-    |    TCP-READ, TCP-WRITE, TCP-CLOSE, TCP-CLOSE-LISTENER
-    |  - NEWTYPE handles: TCP-LISTENER, TCP-CONN (PRIMTYPE FIX)
-    |  - CLI flags, custodian & Ctrl+C cleanup
+Racket Host Layer (src/tcp_bridge.rkt, src/host_ext.rkt, src/main.rkt)
+    |  - TCP-LISTEN, TCP-LISTENER-PORT, TCP-ACCEPT, TCP-READ, TCP-WRITE,
+    |    TCP-CLOSE, TCP-CLOSE-LISTENER (NEWTYPE TCP-LISTENER / TCP-CONN)
+    |  - CLOCK-MONOTONIC-MS, FILE-READ-BYTES (lstat S_IFREG), BYTES-UTF8-VALID?
+    |  - CLI flags (--host, --port, --doc-root), custodian & Ctrl+C cleanup
     v
-MDL Application (src/server.mdl, src/http.mdl)
-    |  - START-SERVER, HANDLE-CONNECTION, READ-HTTP-REQUEST
-    |  - HTTP-PARSE-REQUEST, HTTP-DISPATCH, HTTP-BUILD-RESPONSE
-    |  - Payload: "hello from MDL"
+MDL Application (src/server.mdl, src/http.mdl, src/app.mdl)
+    |  - START-SERVER, HANDLE-CONNECTION (UNWIND), READ-HTTP-REQUEST (5s deadline)
+    |  - HTTP-PARSE-REQUEST, HTTP-VALIDATE-META, HTTP-BUILD-RESPONSE
+    |  - APP-ROUTE-FILE, APP-HANDLE-REQUEST -> www/index.html, www/about.html
 ```
 
-### Example MDL Implementation (`src/http.mdl`)
+### Example MDL Routing (`src/app.mdl`)
 
 ```mdl
-<SETG HTTP-CRLF <STRING <ASCII 13> <ASCII 10>>>
-<SETG HTTP-RESPONSE-BODY "hello from MDL">
+<DEFINE APP-ROUTE-FILE (PATH)
+  <COND (<OR <=? .PATH "/"> <=? .PATH "/index.html">> "index.html")
+        (<=? .PATH "/about.html"> "about.html")
+        (T %<>)>>
 
-<DEFINE HTTP-BUILD-RESPONSE (STATUS-LINE BODY "OPT" (EXTRA-HEADERS ""))
-  <STRING "HTTP/1.1 " .STATUS-LINE ,HTTP-CRLF
-          "Content-Type: text/plain; charset=utf-8" ,HTTP-CRLF
-          "Content-Length: " <UNPARSE <LENGTH .BODY>> ,HTTP-CRLF
-          .EXTRA-HEADERS
-          "Connection: close" ,HTTP-CRLF
-          ,HTTP-CRLF
-          .BODY>>
-
-<DEFINE HTTP-DISPATCH (RAW)
-  <PROG ((PARSED <HTTP-PARSE-REQUEST .RAW>))
-    <COND (<NOT .PARSED>
-           <HTTP-BUILD-RESPONSE "400 Bad Request" "Bad Request">)
-          (<AND <=? <NTH .PARSED 2> "/">
-                <=? <NTH .PARSED 1> "GET">>
-           <HTTP-BUILD-RESPONSE "200 OK" ,HTTP-RESPONSE-BODY>)
-          (<=? <NTH .PARSED 2> "/">
-           <HTTP-BUILD-RESPONSE "405 Method Not Allowed"
-                                "Method Not Allowed"
-                                <STRING "Allow: GET" ,HTTP-CRLF>>)
+<DEFINE APP-HANDLE-REQUEST (REQ)
+  <PROG ((METHOD <NTH .REQ 1>) (PATH <NTH .REQ 3>)
+         (HEAD? <=? <NTH .REQ 1> "HEAD">) FILENAME CONTENT)
+    <SET FILENAME <APP-ROUTE-FILE .PATH>>
+    <COND (<NOT .FILENAME>
+           <HTTP-BUILD-RESPONSE "404 Not Found" "text/plain; charset=utf-8" "Not Found" "" .HEAD?>)
+          (<AND <N=? .METHOD "GET"> <N=? .METHOD "HEAD">>
+           <HTTP-BUILD-RESPONSE "405 Method Not Allowed" "text/plain; charset=utf-8"
+                                "Method Not Allowed" <STRING "Allow: GET, HEAD" ,HTTP-CRLF> .HEAD?>)
           (T
-           <HTTP-BUILD-RESPONSE "404 Not Found" "Not Found">)>>>
+           <SET CONTENT <FILE-READ-BYTES .FILENAME ,APP-MAX-DOC-BYTES>>
+           ...
+           <HTTP-BUILD-RESPONSE "200 OK" "text/html; charset=utf-8"
+                                .CONTENT <STRING "Cache-Control: no-store" ,HTTP-CRLF> .HEAD?>)>>>
 ```
 
 ## MDL vs. Racket & Modern Extensions
 
-- **Implemented in MDL ([src/http.mdl](src/http.mdl), [src/server.mdl](src/server.mdl)):**
-  - Server startup (`START-SERVER`), bind error reporting, readiness output, accept loop.
-  - Bounded request reading (`READ-HTTP-REQUEST`, 8192-byte header cap, 2000 ms read timeout), connection closing (`HANDLE-CONNECTION`).
-  - HTTP request line and header parsing/validation (`HTTP-PARSE-REQUEST`), method/path routing (`HTTP-DISPATCH`), CRLF response formatting and dynamic `Content-Length` (`HTTP-BUILD-RESPONSE`), and `"hello from MDL"`.
-- **Implemented in Racket ([src/tcp_bridge.rkt](src/tcp_bridge.rkt), [src/main.rkt](src/main.rkt)):**
-  - OS TCP socket primitives and handle tracking (`tcp-bridge`).
-  - Loading `.mdl` files into an isolated `mdl-context` (`load-mdl-file!`).
-  - CLI `--host` / `--port` parsing, stdout line buffering, custodian and `SIGINT` cleanup.
+- **Implemented in MDL ([src/http.mdl](src/http.mdl), [src/app.mdl](src/app.mdl), [src/server.mdl](src/server.mdl)):**
+  Server lifecycle, accept loop, idle/absolute deadlines, `UNWIND` connection cleanup, RFC 9110/9112 parsing, `Host`/framing validation, explicit route table, file-read control flow, MIME/status selection, byte `Content-Length`, and CRLF serialization.
+- **Implemented in Racket ([src/tcp_bridge.rkt](src/tcp_bridge.rkt), [src/host_ext.rkt](src/host_ext.rkt), [src/main.rkt](src/main.rkt)):**
+  OS TCP primitives (`write-bytes-avail*` + `tcp-abandon-port`), monotonic millisecond clock, bounded `lstat`-verified file reads, UTF-8 byte validation, `.mdl` namespace loading, CLI parsing, and custodian/`SIGINT` cleanup.
 - **Modern Extensions Beyond Historical MDL:**
-  - `TCP-LISTENER` and `TCP-CONN` (`NEWTYPE` over `FIX`, i.e., `PRIMTYPE WORD`) and the seven `TCP-*` SUBRs. Historical MDL syntax, datatypes, and control semantics (`PROG`, `REPEAT`, `RETURN`, `COND`, `SUBSTRUC`, `MEMBER`, `ASCII`, `UNPARSE`, `#FALSE`) are preserved unchanged.
+  `TCP-LISTENER` and `TCP-CONN` (`NEWTYPE` over `FIX`), `TCP-*`, `CLOCK-MONOTONIC-MS`, `FILE-READ-BYTES`, and `BYTES-UTF8-VALID?`. Historical MDL `OPEN`/`READSTRING` (static SHA-256 allowlist, `!` escaping, 7-bit ASCII) and all historical semantics in `mdl-racket` remain untouched.
 
 ## Current Limitations and Non-Goals
 
-- Sequential, blocking single-connection server (`Connection: close` only, no keep-alive or worker pool).
-- Per-read `2000 ms` timeout resets on each received chunk (not a cumulative request deadline).
-- `Content-Length` uses MDL `<LENGTH .BODY>` (character count), which matches UTF-8 byte length for ASCII payloads such as `"hello from MDL"`.
-- No TLS, authentication, databases, templating, WebSockets, or full RFC 9110/9112 compliance.
-- Proof of concept only — not intended for production or untrusted internet exposure.
+- Sequential, single-connection blocking loop (`Connection: close` only).
+- Strict ASCII-only HTTP header values (`obs-text` `0x80..0xFF` rejected in headers, while UTF-8 is preserved in HTML bodies); origin-form request-targets only.
+- Document root `www/` must be maintained by a trusted local operator; maximum document size is `1 MiB`.
+- No TLS, authentication, databases, templating, WebSockets, or standalone `raco pkg install` without `mdl-racket`.
+- No `LICENSE` file has been selected yet (pending maintainer decision).
 
 ## Documentation & Evidence
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [Development Plan](docs/DEVELOPMENT-PLAN.md)
+- [Phase II Review Disposition](docs/reviews/phase2-review-disposition.md)
 - [Project Status](docs/STATUS.md)
-- [ADRs](docs/adr/)
-- [Gate Evidence (G0–G5)](docs/evidence/)
+- [ADRs](docs/adr/) (`ADR-0001`–`ADR-0008`)
+- [Evidence](docs/evidence/) (`G0`–`G5`, `H0`–`H5`)

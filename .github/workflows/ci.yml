@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout mdl-websrv
+        uses: actions/checkout@v4
+        with:
+          path: mdl-websrv
+
+      - name: Checkout pinned mdl-racket
+        uses: actions/checkout@v4
+        with:
+          repository: quaat/mdl-racket
+          ref: c75c232cd2d05177ac9605525158b89eb42295c4
+          path: mdl-racket
+
+      - name: Install Racket 9.3
+        uses: Bogdanp/setup-racket@v1.13
+        with:
+          architecture: x64
+          distribution: regular
+          variant: CS
+          version: "9.3"
+
+      - name: Run full verification suite
+        working-directory: mdl-websrv
+        run: make check MDL_RACKET_DIR=../mdl-racket

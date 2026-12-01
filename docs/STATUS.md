@@ -3,7 +3,7 @@
 ## Environment Baseline
 
 - **Date:** 2026-12-01
-- **`mdl-racket` path:** `/home/thomas/project/quaat/mdl-racket`
+- **`mdl-racket` path:** `../mdl-racket` (sibling checkout; also verified against clean `git archive` export)
 - **`mdl-racket` Git HEAD:** `c75c232cd2d05177ac9605525158b89eb42295c4` (pre-existing unstaged edit in `mdl/lang/reader.rkt` preserved untouched)
 - **Racket:** `Welcome to Racket v9.3 [cs].`
 - **OS:** Linux (`x86_64`)
@@ -29,8 +29,8 @@
 | H2 | Byte representation and file-access feasibility | PASS | [H2-byte-and-file-feasibility.md](evidence/H2-byte-and-file-feasibility.md) |
 | H3 | File-backed HTML application | PASS | [H3-file-backed-html.md](evidence/H3-file-backed-html.md) |
 | H4 | Adversarial reliability and review | PASS | [H4-reliability.md](evidence/H4-reliability.md), [H4-adversarial-review.md](evidence/H4-adversarial-review.md) |
-| H5 | Reproducible delivery | IN_PROGRESS | — |
+| H5 | Reproducible delivery | PASS | [H5-reproducible-delivery.md](evidence/H5-reproducible-delivery.md) |
 
 ## Next Action
 
-Complete Gate H5: add `.github/workflows/ci.yml`, update `info.rkt`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `README.md`, and `docs/reviews/phase2-review-disposition.md`, verify clean upstream checkout, and deliver final report.
+All Phase II local delivery gates (H0–H5) pass. Pending maintainer actions: review and authorize push (to run hosted GitHub Actions CI) and choose/add a `LICENSE` file (F12).
