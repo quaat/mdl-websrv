@@ -1,0 +1,69 @@
+#lang mdl
+
+;"TCP server lifecycle and connection loop in MDL."
+
+<DEFINE READ-HTTP-REQUEST (CONN MAX-BYTES TIMEOUT-MS)
+  <PROG ((BUF "") REMAINING CHUNK)
+    <REPEAT ()
+      <SET REMAINING <+ 1 <- .MAX-BYTES <LENGTH .BUF>>>>
+      <SET CHUNK <TCP-READ .CONN .REMAINING .TIMEOUT-MS>>
+      <COND (<NOT .CHUNK>
+             <COND (<G? <LENGTH .BUF> 0>
+                    <RETURN '#FALSE ("INCOMPLETE")>)
+                   (T
+                    <RETURN .CHUNK>)>)>
+      <COND (<0? <LENGTH .CHUNK>>
+             <COND (<G? <LENGTH .BUF> 0> <RETURN .BUF>)
+                   (T <RETURN '#FALSE ("EMPTY-EOF")>)>)>
+      <SET BUF <STRING .BUF .CHUNK>>
+      <COND (<G? <LENGTH .BUF> .MAX-BYTES>
+             <RETURN '#FALSE ("TOO-LARGE")>)>
+      <COND (<MEMBER ,HTTP-HEADER-END .BUF>
+             <RETURN .BUF>)>>>>
+
+<DEFINE HANDLE-CONNECTION (CONN)
+  <PROG ((RAW <READ-HTTP-REQUEST .CONN ,HTTP-MAX-REQUEST-BYTES ,HTTP-READ-TIMEOUT-MS>)
+         RESP)
+    <COND (<NOT .RAW>
+           <COND (<AND <TYPE? .RAW FALSE>
+                       <G=? <LENGTH .RAW> 1>
+                       <OR <=? <NTH .RAW 1> "TOO-LARGE">
+                           <=? <NTH .RAW 1> "INCOMPLETE">>>
+                  <SET RESP <HTTP-BUILD-RESPONSE "400 Bad Request" "Bad Request">>
+                  <TCP-WRITE .CONN .RESP>)>)
+          (T
+           <SET RESP <HTTP-DISPATCH .RAW>>
+           <TCP-WRITE .CONN .RESP>)>
+    <TCP-CLOSE .CONN>
+    T>>
+
+<DEFINE START-SERVER (HOST PORT "OPT" (MAX-REQUESTS 0))
+  <PROG (LISTENER BOUND-PORT SERVED CONN)
+    <SET LISTENER <TCP-LISTEN .HOST .PORT>>
+    <COND (<NOT .LISTENER>
+           <PRINC "Failed to bind ">
+           <PRINC .HOST>
+           <PRINC ":">
+           <PRINC <UNPARSE .PORT>>
+           <COND (<AND <TYPE? .LISTENER FALSE> <G=? <LENGTH .LISTENER> 2>>
+                  <PRINC " (">
+                  <PRINC <NTH .LISTENER 2>>
+                  <PRINC ")">)>
+           <CRLF>
+           <RETURN %<>>)>
+    <SET BOUND-PORT <TCP-LISTENER-PORT .LISTENER>>
+    <PRINC "MDL HTTP server listening on http://">
+    <PRINC .HOST>
+    <PRINC ":">
+    <PRINC <UNPARSE .BOUND-PORT>>
+    <CRLF>
+    <SET SERVED 0>
+    <REPEAT ()
+      <SET CONN <TCP-ACCEPT .LISTENER>>
+      <COND (<NOT .CONN> <RETURN T>)>
+      <HANDLE-CONNECTION .CONN>
+      <SET SERVED <+ .SERVED 1>>
+      <COND (<AND <G? .MAX-REQUESTS 0> <G=? .SERVED .MAX-REQUESTS>>
+             <RETURN T>)>>
+    <TCP-CLOSE-LISTENER .LISTENER>
+    T>>

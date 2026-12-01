@@ -1,0 +1,126 @@
+#lang mdl
+
+;"Minimal HTTP/1.1 protocol parser, dispatcher, and response builder in MDL."
+
+<SETG HTTP-CRLF <STRING <ASCII 13> <ASCII 10>>>
+<SETG HTTP-HEADER-END <STRING ,HTTP-CRLF ,HTTP-CRLF>>
+<SETG HTTP-RESPONSE-BODY "hello from MDL">
+<SETG HTTP-MAX-REQUEST-BYTES 8192>
+<SETG HTTP-READ-TIMEOUT-MS 2000>
+
+<DEFINE HTTP-BUILD-RESPONSE (STATUS-LINE BODY "OPT" (EXTRA-HEADERS ""))
+  <STRING "HTTP/1.1 " .STATUS-LINE ,HTTP-CRLF
+          "Content-Type: text/plain; charset=utf-8" ,HTTP-CRLF
+          "Content-Length: " <UNPARSE <LENGTH .BODY>> ,HTTP-CRLF
+          .EXTRA-HEADERS
+          "Connection: close" ,HTTP-CRLF
+          ,HTTP-CRLF
+          .BODY>>
+
+<DEFINE HTTP-VALID-METHOD? (M)
+  <PROG ((LEN <LENGTH .M>) (I 1) C)
+    <COND (<0? .LEN> <RETURN %<>>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <SET C <ASCII <NTH .M .I>>>
+      <COND (<OR <L? .C 65> <G? .C 90>> <RETURN %<>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-VALID-TARGET? (T)
+  <PROG ((LEN <LENGTH .T>) (I 1) C)
+    <COND (<0? .LEN> <RETURN %<>>)>
+    <COND (<N=? <ASCII <NTH .T 1>> 47> <RETURN %<>>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <SET C <ASCII <NTH .T .I>>>
+      <COND (<OR <L? .C 33> <G? .C 126>> <RETURN %<>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-VALID-VERSION? (V)
+  <OR <=? .V "HTTP/1.1"> <=? .V "HTTP/1.0">>>
+
+<DEFINE HTTP-VALID-HEADER-NAME? (NAME)
+  <PROG ((LEN <LENGTH .NAME>) (I 1) C)
+    <COND (<0? .LEN> <RETURN %<>>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <SET C <ASCII <NTH .NAME .I>>>
+      <COND (<OR <L? .C 33> <G? .C 126> <=? .C 58>> <RETURN %<>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-VALID-HEADER-VALUE? (VAL)
+  <PROG ((LEN <LENGTH .VAL>) (I 1) C)
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <SET C <ASCII <NTH .VAL .I>>>
+      <COND (<AND <N=? .C 9> <OR <L? .C 32> <G? .C 126>>> <RETURN %<>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-VALID-HEADER-LINE? (LINE)
+  <PROG (COLON-MATCH IDX NAME VAL)
+    <COND (<0? <LENGTH .LINE>> <RETURN %<>>)>
+    <SET COLON-MATCH <MEMBER ":" .LINE>>
+    <COND (<NOT .COLON-MATCH> <RETURN %<>>)>
+    <SET IDX <- <LENGTH .LINE> <LENGTH .COLON-MATCH>>>
+    <SET NAME <SUBSTRUC .LINE 0 .IDX>>
+    <SET VAL <REST .COLON-MATCH 1>>
+    <AND <HTTP-VALID-HEADER-NAME? .NAME>
+         <HTTP-VALID-HEADER-VALUE? .VAL>>>>
+
+<DEFINE HTTP-VALIDATE-HEADERS? (HDRS)
+  <PROG ((REM .HDRS) MATCH IDX LINE)
+    <REPEAT ()
+      <COND (<0? <LENGTH .REM>> <RETURN T>)>
+      <SET MATCH <MEMBER ,HTTP-CRLF .REM>>
+      <COND (.MATCH
+             <SET IDX <- <LENGTH .REM> <LENGTH .MATCH>>>
+             <SET LINE <SUBSTRUC .REM 0 .IDX>>
+             <SET REM <REST .MATCH 2>>)
+            (T
+             <SET LINE .REM>
+             <SET REM "">)>
+      <COND (<NOT <HTTP-VALID-HEADER-LINE? .LINE>> <RETURN %<>>)>>>>
+
+<DEFINE HTTP-PARSE-REQUEST (RAW)
+  <PROG (END-MATCH HEAD-LEN HEAD-BLOCK CRLF-MATCH REQ-LINE HDR-BLOCK
+         SP1-MATCH METHOD REST1 SP2-MATCH TARGET VERSION)
+    <SET END-MATCH <MEMBER ,HTTP-HEADER-END .RAW>>
+    <COND (<NOT .END-MATCH> <RETURN '#FALSE ("INCOMPLETE")>)>
+    <SET HEAD-LEN <- <LENGTH .RAW> <LENGTH .END-MATCH>>>
+    <COND (<0? .HEAD-LEN> <RETURN '#FALSE ("MALFORMED")>)>
+    <SET HEAD-BLOCK <SUBSTRUC .RAW 0 .HEAD-LEN>>
+    <SET CRLF-MATCH <MEMBER ,HTTP-CRLF .HEAD-BLOCK>>
+    <COND (.CRLF-MATCH
+           <SET REQ-LINE <SUBSTRUC .HEAD-BLOCK 0 <- <LENGTH .HEAD-BLOCK> <LENGTH .CRLF-MATCH>>>>
+           <SET HDR-BLOCK <REST .CRLF-MATCH 2>>)
+          (T
+           <SET REQ-LINE .HEAD-BLOCK>
+           <SET HDR-BLOCK "">)>
+    <SET SP1-MATCH <MEMBER " " .REQ-LINE>>
+    <COND (<NOT .SP1-MATCH> <RETURN '#FALSE ("MALFORMED")>)>
+    <SET METHOD <SUBSTRUC .REQ-LINE 0 <- <LENGTH .REQ-LINE> <LENGTH .SP1-MATCH>>>>
+    <SET REST1 <REST .SP1-MATCH 1>>
+    <SET SP2-MATCH <MEMBER " " .REST1>>
+    <COND (<NOT .SP2-MATCH> <RETURN '#FALSE ("MALFORMED")>)>
+    <SET TARGET <SUBSTRUC .REST1 0 <- <LENGTH .REST1> <LENGTH .SP2-MATCH>>>>
+    <SET VERSION <REST .SP2-MATCH 1>>
+    <COND (<NOT <AND <HTTP-VALID-METHOD? .METHOD>
+                     <HTTP-VALID-TARGET? .TARGET>
+                     <HTTP-VALID-VERSION? .VERSION>
+                     <HTTP-VALIDATE-HEADERS? .HDR-BLOCK>>>
+           <RETURN '#FALSE ("MALFORMED")>)>
+    [.METHOD .TARGET .VERSION]>>
+
+<DEFINE HTTP-DISPATCH (RAW)
+  <PROG ((PARSED <HTTP-PARSE-REQUEST .RAW>))
+    <COND (<NOT .PARSED>
+           <HTTP-BUILD-RESPONSE "400 Bad Request" "Bad Request">)
+          (<AND <=? <NTH .PARSED 2> "/">
+                <=? <NTH .PARSED 1> "GET">>
+           <HTTP-BUILD-RESPONSE "200 OK" ,HTTP-RESPONSE-BODY>)
+          (<=? <NTH .PARSED 2> "/">
+           <HTTP-BUILD-RESPONSE "405 Method Not Allowed"
+                                "Method Not Allowed"
+                                <STRING "Allow: GET" ,HTTP-CRLF>>)
+          (T
+           <HTTP-BUILD-RESPONSE "404 Not Found" "Not Found">)>>>

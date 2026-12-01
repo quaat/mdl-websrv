@@ -16,10 +16,10 @@
 | G0 | Architecture feasibility | PASS | [G0-feasibility.md](evidence/G0-feasibility.md) |
 | G1 | MDL application execution | PASS | [G1-mdl-execution.md](evidence/G1-mdl-execution.md) |
 | G2 | MDL-controlled networking | PASS | [G2-tcp-networking.md](evidence/G2-tcp-networking.md) |
-| G3 | HTTP service | IN_PROGRESS | — |
-| G4 | Application reliability & review | NOT RUN | — |
+| G3 | HTTP service | PASS | [G3-http-service.md](evidence/G3-http-service.md) |
+| G4 | Application reliability & review | IN_PROGRESS | — |
 | G5 | Delivery acceptance | NOT RUN | — |
 
 ## Next Action
 
-Implement Phase 3 (`src/http.mdl`, `src/server.mdl`, `src/main.rkt`) and verify Gate G3 on port 9890.
+Implement Phase 4 (`tests/http_unit_test.rkt`, `tests/integration_test.rkt`), run independent review, and verify Gate G4.
