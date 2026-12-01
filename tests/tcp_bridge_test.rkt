@@ -163,6 +163,46 @@ MDL
          (void))))
     (lambda () (tcp-bridge-close-all! bridge))))
 
+(test-case "F01/F03: TCP-WRITE rejects non-byte chars (>255) and enforces bounded write deadline"
+  (define-values (ctx bridge _out) (make-test-context))
+  (dynamic-wind
+    void
+    (lambda ()
+      (call-with-mdl-context
+       ctx
+       (lambda ()
+         (define l (mdl-apply (mdl-atom "TCP-LISTEN") "127.0.0.1" 0))
+         (define p (mdl-apply (mdl-atom "TCP-LISTENER-PORT") l))
+         (define-values (in out) (tcp-connect "127.0.0.1" p))
+         (define conn (mdl-apply (mdl-atom "TCP-ACCEPT") l))
+
+         ;; Non-byte character (> 255) raises encoding error rather than corrupting wire bytes
+         (check-exn #rx"byte-range characters"
+                    (lambda () (mdl-apply (mdl-atom "TCP-WRITE") conn "A\u0100")))
+
+         ;; Latin-1 UTF-8 byte-string writes losslessly
+         (define utf8-bytes (string->bytes/utf-8 "æøå"))
+         (define latin1-str (bytes->string/latin-1 utf8-bytes))
+         (check-equal? (mdl-apply (mdl-atom "TCP-WRITE") conn latin1-str 1000) (mdl-root-atom "T"))
+         (check-equal? (read-bytes (bytes-length utf8-bytes) in) utf8-bytes)
+
+         ;; Backpressure: peer stops reading while server writes 16 MiB with 120 ms deadline
+         (define big-chunk (make-string (* 16 1024 1024) #\X))
+         (define start-ms (current-inexact-monotonic-milliseconds))
+         (define wres (mdl-apply (mdl-atom "TCP-WRITE") conn big-chunk 120))
+         (define elapsed-ms (- (current-inexact-monotonic-milliseconds) start-ms))
+         (check-true (mdl-false? wres))
+         (check-equal? (mdl-false-payload wres) '("WRITE-TIMEOUT"))
+         (check-true (< elapsed-ms 2000) (format "write timeout took too long: ~a ms" elapsed-ms))
+
+         ;; Closing timed-out connection does not block
+         (check-equal? (mdl-apply (mdl-atom "TCP-CLOSE") conn) (mdl-root-atom "T"))
+         (close-input-port in)
+         (close-output-port out)
+         (mdl-apply (mdl-atom "TCP-CLOSE-LISTENER") l)
+         (void))))
+    (lambda () (tcp-bridge-close-all! bridge))))
+
 (test-case "Handle type safety rejects mismatched handle types and closed handles"
   (define-values (ctx bridge _out) (make-test-context))
   (dynamic-wind

@@ -1,52 +1,195 @@
 #lang mdl
 
-;"Minimal HTTP/1.1 protocol parser, dispatcher, and response builder in MDL."
+;"Generic HTTP/1.1 protocol parser, framing validator, and response serializer in MDL."
 
 <SETG HTTP-CRLF <STRING <ASCII 13> <ASCII 10>>>
 <SETG HTTP-HEADER-END <STRING ,HTTP-CRLF ,HTTP-CRLF>>
-<SETG HTTP-RESPONSE-BODY "hello from MDL">
-<SETG HTTP-MAX-REQUEST-BYTES 8192>
-<SETG HTTP-READ-TIMEOUT-MS 2000>
+<SETG HTTP-MAX-HEADER-BYTES 8192>
+<SETG HTTP-IDLE-READ-TIMEOUT-MS 2000>
+<SETG HTTP-REQUEST-DEADLINE-MS 5000>
+<SETG HTTP-WRITE-TIMEOUT-MS 5000>
 
-<DEFINE HTTP-BUILD-RESPONSE (STATUS-LINE BODY "OPT" (EXTRA-HEADERS ""))
-  <STRING "HTTP/1.1 " .STATUS-LINE ,HTTP-CRLF
-          "Content-Type: text/plain; charset=utf-8" ,HTTP-CRLF
-          "Content-Length: " <UNPARSE <LENGTH .BODY>> ,HTTP-CRLF
-          .EXTRA-HEADERS
-          "Connection: close" ,HTTP-CRLF
-          ,HTTP-CRLF
-          .BODY>>
+<DEFINE HTTP-BUILD-RESPONSE (STATUS-LINE CONTENT-TYPE BODY
+                             "OPT" (EXTRA-HEADERS "") (HEAD-ONLY? %<>))
+  <PROG ((HEADER <STRING "HTTP/1.1 " .STATUS-LINE ,HTTP-CRLF
+                         "Content-Type: " .CONTENT-TYPE ,HTTP-CRLF
+                         "Content-Length: " <UNPARSE <LENGTH .BODY>> ,HTTP-CRLF
+                         .EXTRA-HEADERS
+                         "Connection: close" ,HTTP-CRLF
+                         ,HTTP-CRLF>))
+    <COND (.HEAD-ONLY? .HEADER)
+          (T <STRING .HEADER .BODY>)>>>
+
+<DEFINE HTTP-ERROR-RESPONSE (REASON "OPT" (HEAD-ONLY? %<>))
+  <COND (<=? .REASON "HEADER-TOO-LARGE">
+         <HTTP-BUILD-RESPONSE "431 Request Header Fields Too Large"
+                              "text/plain; charset=utf-8"
+                              "Request Header Fields Too Large"
+                              "" .HEAD-ONLY?>)
+        (<OR <=? .REASON "UNSUPPORTED-TE"> <=? .REASON "UNSUPPORTED-UPGRADE">>
+         <HTTP-BUILD-RESPONSE "501 Not Implemented"
+                              "text/plain; charset=utf-8"
+                              "Not Implemented"
+                              "" .HEAD-ONLY?>)
+        (<=? .REASON "UNSUPPORTED-BODY">
+         <HTTP-BUILD-RESPONSE "413 Content Too Large"
+                              "text/plain; charset=utf-8"
+                              "Content Too Large"
+                              "" .HEAD-ONLY?>)
+        (<OR <=? .REASON "DEADLINE-EXCEEDED"> <=? .REASON "READ-TIMEOUT">>
+         <HTTP-BUILD-RESPONSE "408 Request Timeout"
+                              "text/plain; charset=utf-8"
+                              "Request Timeout"
+                              "" .HEAD-ONLY?>)
+        (T
+         <HTTP-BUILD-RESPONSE "400 Bad Request"
+                              "text/plain; charset=utf-8"
+                              "Bad Request"
+                              "" .HEAD-ONLY?>)>>
+
+;"RFC 9110 Section 5.6.2 tchar predicate on integer ASCII code."
+<DEFINE HTTP-TCHAR? (C)
+  <OR <=? .C 33>
+      <AND <G=? .C 35> <L=? .C 39>>
+      <=? .C 42>
+      <=? .C 43>
+      <=? .C 45>
+      <=? .C 46>
+      <AND <G=? .C 48> <L=? .C 57>>
+      <AND <G=? .C 65> <L=? .C 90>>
+      <AND <G=? .C 94> <L=? .C 96>>
+      <AND <G=? .C 97> <L=? .C 122>>
+      <=? .C 124>
+      <=? .C 126>>>
+
+<DEFINE HTTP-TOKEN? (S)
+  <PROG ((LEN <LENGTH .S>) (I 1))
+    <COND (<0? .LEN> <RETURN %<>>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <COND (<NOT <HTTP-TCHAR? <ASCII <NTH .S .I>>>> <RETURN %<>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-ASCII-DOWNCASE (S)
+  <PROG ((LEN <LENGTH .S>) (OUT <ISTRING <LENGTH .S>>) (I 1) C)
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN .OUT>)>
+      <SET C <ASCII <NTH .S .I>>>
+      <COND (<AND <G=? .C 65> <L=? .C 90>>
+             <PUT .OUT .I <ASCII <+ .C 32>>>)
+            (T
+             <PUT .OUT .I <ASCII .C>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-TRIM-OWS (S)
+  <PROG ((LEN <LENGTH .S>) (START 1) (END <LENGTH .S>) C)
+    <REPEAT ()
+      <COND (<G? .START .END> <RETURN "">)>
+      <SET C <ASCII <NTH .S .START>>>
+      <COND (<AND <N=? .C 32> <N=? .C 9>> <RETURN T>)>
+      <SET START <+ .START 1>>>
+    <REPEAT ()
+      <COND (<L? .END .START> <RETURN "">)>
+      <SET C <ASCII <NTH .S .END>>>
+      <COND (<AND <N=? .C 32> <N=? .C 9>> <RETURN T>)>
+      <SET END <- .END 1>>>
+    <COND (<G? .START .END> "")
+          (T <SUBSTRUC .S <- .START 1> <+ 1 <- .END .START>>>)>>>
 
 <DEFINE HTTP-VALID-METHOD? (M)
-  <PROG ((LEN <LENGTH .M>) (I 1) C)
-    <COND (<0? .LEN> <RETURN %<>>)>
-    <REPEAT ()
-      <COND (<G? .I .LEN> <RETURN T>)>
-      <SET C <ASCII <NTH .M .I>>>
-      <COND (<OR <L? .C 65> <G? .C 90>> <RETURN %<>>)>
-      <SET I <+ .I 1>>>>>
-
-<DEFINE HTTP-VALID-TARGET? (TARGET)
-  <PROG ((LEN <LENGTH .TARGET>) (I 1) C)
-    <COND (<0? .LEN> <RETURN %<>>)>
-    <COND (<N=? <ASCII <NTH .TARGET 1>> 47> <RETURN %<>>)>
-    <REPEAT ()
-      <COND (<G? .I .LEN> <RETURN T>)>
-      <SET C <ASCII <NTH .TARGET .I>>>
-      <COND (<OR <L? .C 33> <G? .C 126>> <RETURN %<>>)>
-      <SET I <+ .I 1>>>>>
+  <HTTP-TOKEN? .M>>
 
 <DEFINE HTTP-VALID-VERSION? (V)
   <OR <=? .V "HTTP/1.1"> <=? .V "HTTP/1.0">>>
 
-<DEFINE HTTP-VALID-HEADER-NAME? (NAME)
-  <PROG ((LEN <LENGTH .NAME>) (I 1) C)
+;"Origin-form request-target: /... with VCHAR (33..126), no # fragment. Returns [PATH QUERY]."
+<DEFINE HTTP-PARSE-TARGET (RAW-TARGET)
+  <PROG PARSE-TGT ((LEN <LENGTH .RAW-TARGET>) (I 1) C Q-MATCH PATH QUERY)
+    <COND (<0? .LEN> <RETURN %<> .PARSE-TGT>)>
+    <COND (<N=? <ASCII <NTH .RAW-TARGET 1>> 47> <RETURN %<> .PARSE-TGT>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <SET C <ASCII <NTH .RAW-TARGET .I>>>
+      <COND (<OR <L? .C 33> <G? .C 126> <=? .C 35>>
+             <RETURN %<> .PARSE-TGT>)>
+      <SET I <+ .I 1>>>
+    <SET Q-MATCH <MEMBER "?" .RAW-TARGET>>
+    <COND (.Q-MATCH
+           <SET PATH <SUBSTRUC .RAW-TARGET 0 <- .LEN <LENGTH .Q-MATCH>>>>
+           <SET QUERY <REST .Q-MATCH 1>>)
+          (T
+           <SET PATH .RAW-TARGET>
+           <SET QUERY "">)>
+    [.PATH .QUERY]>>
+
+<DEFINE HTTP-DIGITS? (S)
+  <PROG ((LEN <LENGTH .S>) (I 1) C)
     <COND (<0? .LEN> <RETURN %<>>)>
     <REPEAT ()
       <COND (<G? .I .LEN> <RETURN T>)>
-      <SET C <ASCII <NTH .NAME .I>>>
-      <COND (<OR <L? .C 33> <G? .C 126> <=? .C 58>> <RETURN %<>>)>
+      <SET C <ASCII <NTH .S .I>>>
+      <COND (<OR <L? .C 48> <G? .C 57>> <RETURN %<>>)>
       <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-ALL-ZEROS? (S)
+  <PROG ((LEN <LENGTH .S>) (I 1))
+    <COND (<0? .LEN> <RETURN %<>>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <COND (<N=? <ASCII <NTH .S .I>> 48> <RETURN %<>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-HOST-REGNAME? (S)
+  <PROG ((LEN <LENGTH .S>) (I 1) C)
+    <COND (<0? .LEN> <RETURN %<>>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <SET C <ASCII <NTH .S .I>>>
+      <COND (<NOT <OR <AND <G=? .C 65> <L=? .C 90>>
+                      <AND <G=? .C 97> <L=? .C 122>>
+                      <AND <G=? .C 48> <L=? .C 57>>
+                      <=? .C 45>
+                      <=? .C 46>
+                      <=? .C 95>
+                      <=? .C 126>>>
+             <RETURN %<>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-IPV6-LITERAL? (S)
+  <PROG ((LEN <LENGTH .S>) (I 1) C)
+    <COND (<0? .LEN> <RETURN %<>>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN T>)>
+      <SET C <ASCII <NTH .S .I>>>
+      <COND (<NOT <OR <AND <G=? .C 48> <L=? .C 57>>
+                      <AND <G=? .C 65> <L=? .C 70>>
+                      <AND <G=? .C 97> <L=? .C 102>>
+                      <=? .C 58>
+                      <=? .C 46>>>
+             <RETURN %<>>)>
+      <SET I <+ .I 1>>>>>
+
+<DEFINE HTTP-VALID-HOST? (H)
+  <PROG ((LEN <LENGTH .H>) CLOSE-MATCH INNER AFTER COLON-MATCH HOST-PART PORT-PART)
+    <COND (<0? .LEN> <RETURN %<>>)>
+    <COND (<=? <ASCII <NTH .H 1>> 91>
+           <SET CLOSE-MATCH <MEMBER "]" .H>>
+           <COND (<NOT .CLOSE-MATCH> <RETURN %<>>)>
+           <SET INNER <SUBSTRUC .H 1 <- .LEN <LENGTH .CLOSE-MATCH> 1>>>
+           <COND (<NOT <HTTP-IPV6-LITERAL? .INNER>> <RETURN %<>>)>
+           <SET AFTER <REST .CLOSE-MATCH 1>>
+           <COND (<0? <LENGTH .AFTER>> <RETURN T>)
+                 (<AND <G? <LENGTH .AFTER> 1> <=? <ASCII <NTH .AFTER 1>> 58>>
+                  <RETURN <HTTP-DIGITS? <REST .AFTER 1>>>)
+                 (T <RETURN %<>>)>)>
+    <SET COLON-MATCH <MEMBER ":" .H>>
+    <COND (.COLON-MATCH
+           <SET HOST-PART <SUBSTRUC .H 0 <- .LEN <LENGTH .COLON-MATCH>>>>
+           <SET PORT-PART <REST .COLON-MATCH 1>>
+           <AND <HTTP-HOST-REGNAME? .HOST-PART>
+                <HTTP-DIGITS? .PORT-PART>>)
+          (T
+           <HTTP-HOST-REGNAME? .H>)>>>
 
 <DEFINE HTTP-VALID-HEADER-VALUE? (VAL)
   <PROG ((LEN <LENGTH .VAL>) (I 1) C)
@@ -56,21 +199,26 @@
       <COND (<AND <N=? .C 9> <OR <L? .C 32> <G? .C 126>>> <RETURN %<>>)>
       <SET I <+ .I 1>>>>>
 
-<DEFINE HTTP-VALID-HEADER-LINE? (LINE)
-  <PROG (COLON-MATCH IDX NAME VAL)
+<DEFINE HTTP-PARSE-HEADER-LINE (LINE)
+  <PROG (FIRST-C COLON-MATCH IDX NAME RAW-VAL VAL)
     <COND (<0? <LENGTH .LINE>> <RETURN %<>>)>
+    <SET FIRST-C <ASCII <NTH .LINE 1>>>
+    ;"Reject obsolete obs-fold (lines starting with SP or HTAB)."
+    <COND (<OR <=? .FIRST-C 32> <=? .FIRST-C 9>> <RETURN %<>>)>
     <SET COLON-MATCH <MEMBER ":" .LINE>>
     <COND (<NOT .COLON-MATCH> <RETURN %<>>)>
     <SET IDX <- <LENGTH .LINE> <LENGTH .COLON-MATCH>>>
     <SET NAME <SUBSTRUC .LINE 0 .IDX>>
-    <SET VAL <REST .COLON-MATCH 1>>
-    <AND <HTTP-VALID-HEADER-NAME? .NAME>
-         <HTTP-VALID-HEADER-VALUE? .VAL>>>>
+    <COND (<NOT <HTTP-TOKEN? .NAME>> <RETURN %<>>)>
+    <SET RAW-VAL <REST .COLON-MATCH 1>>
+    <SET VAL <HTTP-TRIM-OWS .RAW-VAL>>
+    <COND (<NOT <HTTP-VALID-HEADER-VALUE? .VAL>> <RETURN %<>>)>
+    [<HTTP-ASCII-DOWNCASE .NAME> .VAL]>>
 
-<DEFINE HTTP-VALIDATE-HEADERS? (HDRS)
-  <PROG ((REM .HDRS) MATCH IDX LINE)
+<DEFINE HTTP-PARSE-HEADERS (HDR-BLOCK)
+  <PROG ((REM .HDR-BLOCK) MATCH IDX LINE PAIR (ACC ()))
     <REPEAT ()
-      <COND (<0? <LENGTH .REM>> <RETURN T>)>
+      <COND (<0? <LENGTH .REM>> <RETURN .ACC>)>
       <SET MATCH <MEMBER ,HTTP-CRLF .REM>>
       <COND (.MATCH
              <SET IDX <- <LENGTH .REM> <LENGTH .MATCH>>>
@@ -79,15 +227,71 @@
             (T
              <SET LINE .REM>
              <SET REM "">)>
-      <COND (<NOT <HTTP-VALID-HEADER-LINE? .LINE>> <RETURN %<>>)>>>>
+      <SET PAIR <HTTP-PARSE-HEADER-LINE .LINE>>
+      <COND (<NOT .PAIR> <RETURN %<>>)>
+      <SET ACC (.PAIR !.ACC)>>>>
 
+<DEFINE HTTP-HEADER-VALUE (HEADERS LOWER-NAME)
+  <PROG ((CUR .HEADERS) PAIR)
+    <REPEAT ()
+      <COND (<EMPTY? .CUR> <RETURN %<>>)>
+      <SET PAIR <NTH .CUR 1>>
+      <COND (<=? <NTH .PAIR 1> .LOWER-NAME> <RETURN <NTH .PAIR 2>>)>
+      <SET CUR <REST .CUR>>>>>
+
+<DEFINE HTTP-VALIDATE-META (VERSION HEADERS METHOD)
+  <PROG ((CUR .HEADERS) PAIR K V
+         (HOST-CNT 0) (HOST-VAL "")
+         (CL-CNT 0) (CL-VAL "")
+         (TE-CNT 0) (UPG-CNT 0))
+    <REPEAT ()
+      <COND (<EMPTY? .CUR> <RETURN T>)>
+      <SET PAIR <NTH .CUR 1>>
+      <SET K <NTH .PAIR 1>>
+      <SET V <NTH .PAIR 2>>
+      <COND (<=? .K "host">
+             <SET HOST-CNT <+ .HOST-CNT 1>>
+             <SET HOST-VAL .V>)
+            (<=? .K "content-length">
+             <SET CL-CNT <+ .CL-CNT 1>>
+             <SET CL-VAL .V>)
+            (<=? .K "transfer-encoding">
+             <SET TE-CNT <+ .TE-CNT 1>>)
+            (<=? .K "upgrade">
+             <SET UPG-CNT <+ .UPG-CNT 1>>)>
+      <SET CUR <REST .CUR>>>
+    <COND (<G? .HOST-CNT 1>
+           <RETURN <CHTYPE ("BAD-REQUEST" .METHOD) FALSE>>)
+          (<AND <=? .VERSION "HTTP/1.1"> <0? .HOST-CNT>>
+           <RETURN <CHTYPE ("BAD-REQUEST" .METHOD) FALSE>>)
+          (<AND <=? .HOST-CNT 1> <NOT <HTTP-VALID-HOST? .HOST-VAL>>>
+           <RETURN <CHTYPE ("BAD-REQUEST" .METHOD) FALSE>>)
+          (<AND <G? .TE-CNT 0> <G? .CL-CNT 0>>
+           <RETURN <CHTYPE ("BAD-REQUEST" .METHOD) FALSE>>)
+          (<G? .CL-CNT 1>
+           <RETURN <CHTYPE ("BAD-REQUEST" .METHOD) FALSE>>)
+          (<AND <=? .CL-CNT 1> <NOT <HTTP-DIGITS? .CL-VAL>>>
+           <RETURN <CHTYPE ("BAD-REQUEST" .METHOD) FALSE>>)
+          (<AND <=? .CL-CNT 1> <NOT <HTTP-ALL-ZEROS? .CL-VAL>>>
+           <RETURN <CHTYPE ("UNSUPPORTED-BODY" .METHOD) FALSE>>)
+          (<G? .TE-CNT 0>
+           <RETURN <CHTYPE ("UNSUPPORTED-TE" .METHOD) FALSE>>)
+          (<G? .UPG-CNT 0>
+           <RETURN <CHTYPE ("UNSUPPORTED-UPGRADE" .METHOD) FALSE>>)
+          (T T)>>>
+
+;"Parse raw HTTP request header bytes (must end with CRLFCRLF within 8192 bytes).
+  Returns [METHOD RAW-TARGET PATH QUERY VERSION HEADERS] or #FALSE (REASON [METHOD])."
 <DEFINE HTTP-PARSE-REQUEST (RAW)
   <PROG (END-MATCH HEAD-LEN HEAD-BLOCK CRLF-MATCH REQ-LINE HDR-BLOCK
-         SP1-MATCH METHOD REST1 SP2-MATCH TARGET VERSION)
+         SP1-MATCH METHOD REST1 SP2-MATCH RAW-TARGET VERSION
+         TARGET-PARTS HEADERS META-OK)
     <SET END-MATCH <MEMBER ,HTTP-HEADER-END .RAW>>
     <COND (<NOT .END-MATCH> <RETURN '#FALSE ("INCOMPLETE")>)>
     <SET HEAD-LEN <- <LENGTH .RAW> <LENGTH .END-MATCH>>>
-    <COND (<0? .HEAD-LEN> <RETURN '#FALSE ("MALFORMED")>)>
+    <COND (<0? .HEAD-LEN> <RETURN '#FALSE ("BAD-REQUEST")>)>
+    <COND (<G? <+ .HEAD-LEN 4> ,HTTP-MAX-HEADER-BYTES>
+           <RETURN '#FALSE ("HEADER-TOO-LARGE")>)>
     <SET HEAD-BLOCK <SUBSTRUC .RAW 0 .HEAD-LEN>>
     <SET CRLF-MATCH <MEMBER ,HTTP-CRLF .HEAD-BLOCK>>
     <COND (.CRLF-MATCH
@@ -97,30 +301,21 @@
            <SET REQ-LINE .HEAD-BLOCK>
            <SET HDR-BLOCK "">)>
     <SET SP1-MATCH <MEMBER " " .REQ-LINE>>
-    <COND (<NOT .SP1-MATCH> <RETURN '#FALSE ("MALFORMED")>)>
+    <COND (<NOT .SP1-MATCH> <RETURN '#FALSE ("BAD-REQUEST")>)>
     <SET METHOD <SUBSTRUC .REQ-LINE 0 <- <LENGTH .REQ-LINE> <LENGTH .SP1-MATCH>>>>
     <SET REST1 <REST .SP1-MATCH 1>>
     <SET SP2-MATCH <MEMBER " " .REST1>>
-    <COND (<NOT .SP2-MATCH> <RETURN '#FALSE ("MALFORMED")>)>
-    <SET TARGET <SUBSTRUC .REST1 0 <- <LENGTH .REST1> <LENGTH .SP2-MATCH>>>>
+    <COND (<NOT .SP2-MATCH> <RETURN '#FALSE ("BAD-REQUEST")>)>
+    <SET RAW-TARGET <SUBSTRUC .REST1 0 <- <LENGTH .REST1> <LENGTH .SP2-MATCH>>>>
     <SET VERSION <REST .SP2-MATCH 1>>
-    <COND (<NOT <AND <HTTP-VALID-METHOD? .METHOD>
-                     <HTTP-VALID-TARGET? .TARGET>
-                     <HTTP-VALID-VERSION? .VERSION>
-                     <HTTP-VALIDATE-HEADERS? .HDR-BLOCK>>>
-           <RETURN '#FALSE ("MALFORMED")>)>
-    [.METHOD .TARGET .VERSION]>>
-
-<DEFINE HTTP-DISPATCH (RAW)
-  <PROG ((PARSED <HTTP-PARSE-REQUEST .RAW>))
-    <COND (<NOT .PARSED>
-           <HTTP-BUILD-RESPONSE "400 Bad Request" "Bad Request">)
-          (<AND <=? <NTH .PARSED 2> "/">
-                <=? <NTH .PARSED 1> "GET">>
-           <HTTP-BUILD-RESPONSE "200 OK" ,HTTP-RESPONSE-BODY>)
-          (<=? <NTH .PARSED 2> "/">
-           <HTTP-BUILD-RESPONSE "405 Method Not Allowed"
-                                "Method Not Allowed"
-                                <STRING "Allow: GET" ,HTTP-CRLF>>)
-          (T
-           <HTTP-BUILD-RESPONSE "404 Not Found" "Not Found">)>>>
+    <COND (<NOT <HTTP-VALID-METHOD? .METHOD>>
+           <RETURN '#FALSE ("BAD-REQUEST")>)>
+    <SET TARGET-PARTS <HTTP-PARSE-TARGET .RAW-TARGET>>
+    <COND (<OR <NOT .TARGET-PARTS> <NOT <HTTP-VALID-VERSION? .VERSION>>>
+           <RETURN <CHTYPE ("BAD-REQUEST" .METHOD) FALSE>>)>
+    <SET HEADERS <HTTP-PARSE-HEADERS .HDR-BLOCK>>
+    <COND (<NOT .HEADERS>
+           <RETURN <CHTYPE ("BAD-REQUEST" .METHOD) FALSE>>)>
+    <SET META-OK <HTTP-VALIDATE-META .VERSION .HEADERS .METHOD>>
+    <COND (<NOT .META-OK> <RETURN .META-OK>)>
+    [.METHOD .RAW-TARGET <NTH .TARGET-PARTS 1> <NTH .TARGET-PARTS 2> .VERSION .HEADERS]>>

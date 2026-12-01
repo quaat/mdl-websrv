@@ -13,131 +13,172 @@
   (call-with-mdl-context ctx (lambda () (load-mdl-file! http-mdl-path)))
   ctx)
 
-(test-case "HTTP-BUILD-RESPONSE formats CRLF headers and computes Content-Length"
+(define (mdl-str val)
+  (mdl-string-snapshot 'test val "expected MDL STRING"))
+
+(test-case "HTTP-BUILD-RESPONSE formats CRLF headers, byte Content-Length, and HEAD mode"
   (define ctx (make-http-ctx))
   (call-with-mdl-context
    ctx
    (lambda ()
-     (define resp (mdl-apply (mdl-atom "HTTP-BUILD-RESPONSE") "200 OK" "hello from MDL"))
+     (define utf8-body (bytes->string/latin-1 (string->bytes/utf-8 "Hello æøå!")))
+     (check-equal? (string-length utf8-body) 13)
+     (define resp
+       (mdl-apply (mdl-atom "HTTP-BUILD-RESPONSE")
+                  "200 OK"
+                  "text/html; charset=utf-8"
+                  utf8-body
+                  "Cache-Control: no-store\r\n"))
      (check-equal?
       resp
       (string-append
        "HTTP/1.1 200 OK\r\n"
-       "Content-Type: text/plain; charset=utf-8\r\n"
-       "Content-Length: 14\r\n"
+       "Content-Type: text/html; charset=utf-8\r\n"
+       "Content-Length: 13\r\n"
+       "Cache-Control: no-store\r\n"
        "Connection: close\r\n"
        "\r\n"
-       "hello from MDL"))
-     (define resp-405
+       utf8-body))
+
+     ;; HEAD mode preserves Content-Length: 13 and omits body
+     (define head-resp
        (mdl-apply (mdl-atom "HTTP-BUILD-RESPONSE")
-                  "405 Method Not Allowed"
-                  "Method Not Allowed"
-                  "Allow: GET\r\n"))
+                  "200 OK"
+                  "text/html; charset=utf-8"
+                  utf8-body
+                  "Cache-Control: no-store\r\n"
+                  (mdl-root-atom "T")))
      (check-equal?
-      resp-405
+      head-resp
       (string-append
-       "HTTP/1.1 405 Method Not Allowed\r\n"
-       "Content-Type: text/plain; charset=utf-8\r\n"
-       "Content-Length: 18\r\n"
-       "Allow: GET\r\n"
+       "HTTP/1.1 200 OK\r\n"
+       "Content-Type: text/html; charset=utf-8\r\n"
+       "Content-Length: 13\r\n"
+       "Cache-Control: no-store\r\n"
        "Connection: close\r\n"
-       "\r\n"
-       "Method Not Allowed"))
+       "\r\n"))
      (void))))
 
-(define (mdl-str val)
-  (mdl-string-snapshot 'test val "expected MDL STRING"))
-
-(test-case "HTTP-PARSE-REQUEST accepts valid HTTP/1.1 and HTTP/1.0 requests"
+(test-case "HTTP-PARSE-REQUEST supports RFC 9110 tokens, case-insensitive headers, query split, HTTP/1.0 & HTTP/1.1"
   (define ctx (make-http-ctx))
   (call-with-mdl-context
    ctx
    (lambda ()
      (define v1
        (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
-                  "GET / HTTP/1.1\r\nHost: localhost:9890\r\nAccept: */*\r\n\r\n"))
+                  "GET /index.html?v=2&x=1 HTTP/1.1\r\nHoSt: localhost:9890\r\nX-Custom_1:  val\t \r\n\r\n"))
      (check-equal? (mdl-str (mdl-nth v1 1)) "GET")
-     (check-equal? (mdl-str (mdl-nth v1 2)) "/")
-     (check-equal? (mdl-str (mdl-nth v1 3)) "HTTP/1.1")
+     (check-equal? (mdl-str (mdl-nth v1 2)) "/index.html?v=2&x=1")
+     (check-equal? (mdl-str (mdl-nth v1 3)) "/index.html")
+     (check-equal? (mdl-str (mdl-nth v1 4)) "v=2&x=1")
+     (check-equal? (mdl-str (mdl-nth v1 5)) "HTTP/1.1")
+     (check-equal? (mdl-str (mdl-apply (mdl-atom "HTTP-HEADER-VALUE") (mdl-nth v1 6) "host"))
+                   "localhost:9890")
+     (check-equal? (mdl-str (mdl-apply (mdl-atom "HTTP-HEADER-VALUE") (mdl-nth v1 6) "x-custom_1"))
+                   "val")
 
-     (define v2
+     ;; Custom RFC 9110 tchar method (not restricted to A-Z)
+     (define v-custom
        (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
-                  "GET /unknown HTTP/1.0\r\n\r\n"))
-     (check-equal? (mdl-str (mdl-nth v2 1)) "GET")
-     (check-equal? (mdl-str (mdl-nth v2 2)) "/unknown")
-     (check-equal? (mdl-str (mdl-nth v2 3)) "HTTP/1.0")
+                  "M-SEARCH / HTTP/1.1\r\nHost: [::1]:9890\r\nContent-Length: 0\r\n\r\n"))
+     (check-equal? (mdl-str (mdl-nth v-custom 1)) "M-SEARCH")
 
-     (define v3
+     ;; Lowercase 'get' is a syntactically valid token method (distinct from GET -> 405 later)
+     (define v-lower
        (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
-                  "GET / HTTP/1.1\r\nX-Empty:\r\nX-Tab: a\tb\r\n\r\nignored-body"))
-     (check-equal? (mdl-str (mdl-nth v3 1)) "GET")
-     (check-equal? (mdl-str (mdl-nth v3 2)) "/")
-     (check-equal? (mdl-str (mdl-nth v3 3)) "HTTP/1.1")
+                  "get / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+     (check-equal? (mdl-str (mdl-nth v-lower 1)) "get")
+
+     ;; HTTP/1.0 does not require Host
+     (define v10
+       (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
+                  "HEAD /about.html HTTP/1.0\r\n\r\n"))
+     (check-equal? (mdl-str (mdl-nth v10 1)) "HEAD")
+     (check-equal? (mdl-str (mdl-nth v10 3)) "/about.html")
+     (check-equal? (mdl-str (mdl-nth v10 5)) "HTTP/1.0")
      (void))))
 
-(test-case "HTTP-PARSE-REQUEST rejects incomplete and malformed requests"
+(test-case "HTTP-PARSE-REQUEST rejects invalid Host, obs-fold, bad tokens, fragments, and unsupported framing"
   (define ctx (make-http-ctx))
   (call-with-mdl-context
    ctx
    (lambda ()
+     ;; Bad requests -> BAD-REQUEST / INCOMPLETE
      (for ([bad (in-list
                  '(""
-                   "GET / HTTP/1.1\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost\r\n"
                    "\r\n\r\n"
                    "GARBAGE\r\n\r\n"
                    "GET /\r\n\r\n"
-                   "GET  / HTTP/1.1\r\n\r\n"
-                   "GET /  HTTP/1.1\r\n\r\n"
-                   "GET / HTTP/1.1 \r\n\r\n"
-                   "GET / HTTP/2.0\r\n\r\n"
-                   "get / HTTP/1.1\r\n\r\n"
-                   "GET index.html HTTP/1.1\r\n\r\n"
-                   "GET / HTTP/1.1\r\nBadHeaderNoColon\r\n\r\n"
-                   "GET / HTTP/1.1\r\nBad Name: val\r\n\r\n"
-                   "GET / HTTP/1.1\r\n: val\r\n\r\n"
-                   "GET / HTTP/1.1\r\nX-Bad: a\nb\r\n\r\n"
-                   "\u00ff\u00fe / HTTP/1.1\r\n\r\n"))])
+                   "GET  / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                   "GET /  HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                   "GET / HTTP/1.1 \r\nHost: localhost\r\n\r\n"
+                   "GET / HTTP/2.0\r\nHost: localhost\r\n\r\n"
+                   "GET /#frag HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                   "GET index.html HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                   ;; Missing Host in HTTP/1.1
+                   "GET / HTTP/1.1\r\n\r\n"
+                   ;; Duplicate Host
+                   "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n"
+                   ;; Invalid Host values
+                   "GET / HTTP/1.1\r\nHost:\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: bad host\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: user@localhost\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost:abc\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost:\r\n\r\n"
+                   "GET / HTTP/1.0\r\nHost: bad host\r\n\r\n"
+                   ;; Obsolete line folding (obs-fold)
+                   "GET / HTTP/1.1\r\nHost: localhost\r\n folded: x\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost\r\n\tfolded: x\r\n\r\n"
+                   ;; Invalid header names / values
+                   "GET / HTTP/1.1\r\nHost: localhost\r\nBad(Name): val\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost\r\nBad Name: val\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost\r\n: val\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost\r\nX-Bad: a\nb\r\n\r\n"
+                   ;; Framing conflicts / invalid Content-Length
+                   "GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: -1\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: abc\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n"
+                   "\u00ff\u00fe / HTTP/1.1\r\nHost: localhost\r\n\r\n"))])
        (define res (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST") bad))
        (check-true (mdl-false? res) (format "expected #FALSE for ~s" bad)))
+
+     ;; Specific framing failure reasons
+     (define te (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
+                           "HEAD / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"))
+     (check-equal? (mdl-false-payload te) '("UNSUPPORTED-TE" "HEAD"))
+
+     (define cl (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
+                           "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello"))
+     (check-equal? (mdl-false-payload cl) '("UNSUPPORTED-BODY" "POST"))
+
+     (define upg (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST")
+                            "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n\r\n"))
+     (check-equal? (mdl-false-payload upg) '("UNSUPPORTED-UPGRADE" "GET"))
      (void))))
 
-(test-case "HTTP-DISPATCH handles 200, 404, 405 (with Allow: GET), and 400"
+(test-case "HTTP-PARSE-REQUEST enforces exact 8192-byte header boundary"
   (define ctx (make-http-ctx))
   (call-with-mdl-context
    ctx
    (lambda ()
-     (check-equal?
-      (mdl-apply (mdl-atom "HTTP-DISPATCH") "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
-      (string-append
-       "HTTP/1.1 200 OK\r\n"
-       "Content-Type: text/plain; charset=utf-8\r\n"
-       "Content-Length: 14\r\n"
-       "Connection: close\r\n"
-       "\r\n"
-       "hello from MDL"))
+     (define prefix "GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: ")
+     (define suffix "\r\n\r\n")
+     (define fixed (+ (string-length prefix) (string-length suffix)))
+     ;; 8191 bytes -> PASS
+     (define req-8191 (string-append prefix (make-string (- 8191 fixed) #\a) suffix))
+     (check-equal? (string-length req-8191) 8191)
+     (check-false (mdl-false? (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST") req-8191)))
 
-     (check-equal?
-      (mdl-apply (mdl-atom "HTTP-DISPATCH") "GET / HTTP/1.0\r\n\r\n")
-      (string-append
-       "HTTP/1.1 200 OK\r\n"
-       "Content-Type: text/plain; charset=utf-8\r\n"
-       "Content-Length: 14\r\n"
-       "Connection: close\r\n"
-       "\r\n"
-       "hello from MDL"))
+     ;; 8192 bytes -> PASS
+     (define req-8192 (string-append prefix (make-string (- 8192 fixed) #\a) suffix))
+     (check-equal? (string-length req-8192) 8192)
+     (check-false (mdl-false? (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST") req-8192)))
 
-     (define r404 (mdl-apply (mdl-atom "HTTP-DISPATCH") "GET /unknown HTTP/1.1\r\nHost: x\r\n\r\n"))
-     (check-regexp-match #rx"^HTTP/1\\.1 404 Not Found\r\n" r404)
-
-     (define r404-post (mdl-apply (mdl-atom "HTTP-DISPATCH") "POST /unknown HTTP/1.1\r\nHost: x\r\n\r\n"))
-     (check-regexp-match #rx"^HTTP/1\\.1 404 Not Found\r\n" r404-post)
-
-     (for ([m (in-list '("POST" "PUT" "DELETE" "HEAD"))])
-       (define r405
-         (mdl-apply (mdl-atom "HTTP-DISPATCH") (format "~a / HTTP/1.1\r\nHost: x\r\n\r\n" m)))
-       (check-regexp-match #rx"^HTTP/1\\.1 405 Method Not Allowed\r\n" r405)
-       (check-regexp-match #rx"\r\nAllow: GET\r\n" r405))
-
-     (define r400 (mdl-apply (mdl-atom "HTTP-DISPATCH") "NOT_HTTP\r\n\r\n"))
-     (check-regexp-match #rx"^HTTP/1\\.1 400 Bad Request\r\n" r400)
+     ;; 8193 bytes -> HEADER-TOO-LARGE
+     (define req-8193 (string-append prefix (make-string (- 8193 fixed) #\a) suffix))
+     (check-equal? (string-length req-8193) 8193)
+     (define r8193 (mdl-apply (mdl-atom "HTTP-PARSE-REQUEST") req-8193))
+     (check-equal? (mdl-false-payload r8193) '("HEADER-TOO-LARGE"))
      (void))))

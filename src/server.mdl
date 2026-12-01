@@ -1,46 +1,84 @@
 #lang mdl
 
-;"TCP server lifecycle and connection loop in MDL."
+;"TCP server lifecycle, bounded request reading with absolute deadline, and connection cleanup in MDL."
 
-<DEFINE READ-HTTP-REQUEST (CONN MAX-BYTES TIMEOUT-MS)
-  <PROG ((BUF "") REMAINING CHUNK END-MATCH HEADER-LEN)
+<DEFINE READ-HTTP-REQUEST (CONN MAX-HEADER-BYTES IDLE-TIMEOUT-MS TOTAL-DEADLINE-MS)
+  <PROG ((BUF "") (START-MS <CLOCK-MONOTONIC-MS>)
+         NOW-MS ELAPSED-MS REM-DEADLINE WAIT-MS REMAINING CHUNK)
     <REPEAT ()
-      <SET REMAINING <+ 1 <- .MAX-BYTES <LENGTH .BUF>>>>
-      <SET CHUNK <TCP-READ .CONN .REMAINING .TIMEOUT-MS>>
+      <SET NOW-MS <CLOCK-MONOTONIC-MS>>
+      <SET ELAPSED-MS <- .NOW-MS .START-MS>>
+      <SET REM-DEADLINE <- .TOTAL-DEADLINE-MS .ELAPSED-MS>>
+      <COND (<L=? .REM-DEADLINE 0>
+             <COND (<G? <LENGTH .BUF> 0> <RETURN '#FALSE ("DEADLINE-EXCEEDED")>)
+                   (T <RETURN '#FALSE ("TIMEOUT")>)>)>
+      <SET WAIT-MS <MIN .IDLE-TIMEOUT-MS .REM-DEADLINE>>
+      <SET REMAINING <- .MAX-HEADER-BYTES <LENGTH .BUF>>>
+      <COND (<L=? .REMAINING 0>
+             <RETURN '#FALSE ("HEADER-TOO-LARGE")>)>
+      <SET CHUNK <TCP-READ .CONN .REMAINING .WAIT-MS>>
       <COND (<NOT .CHUNK>
-             <COND (<G? <LENGTH .BUF> 0>
-                    <RETURN '#FALSE ("INCOMPLETE")>)
-                   (T
-                    <RETURN .CHUNK>)>)>
+             <COND (<G? <LENGTH .BUF> 0> <RETURN '#FALSE ("READ-TIMEOUT")>)
+                   (T <RETURN .CHUNK>)>)>
       <COND (<0? <LENGTH .CHUNK>>
              <COND (<G? <LENGTH .BUF> 0> <RETURN .BUF>)
                    (T <RETURN '#FALSE ("EMPTY-EOF")>)>)>
       <SET BUF <STRING .BUF .CHUNK>>
-      <SET END-MATCH <MEMBER ,HTTP-HEADER-END .BUF>>
-      <COND (.END-MATCH
-             <SET HEADER-LEN <- <LENGTH .BUF> <LENGTH .END-MATCH>>>
-             <COND (<G? .HEADER-LEN .MAX-BYTES>
-                    <RETURN '#FALSE ("TOO-LARGE")>)
-                   (T
-                    <RETURN .BUF>)>)>
-      <COND (<G? <LENGTH .BUF> .MAX-BYTES>
-             <RETURN '#FALSE ("TOO-LARGE")>)>>>>
+      <COND (<MEMBER ,HTTP-HEADER-END .BUF>
+             <RETURN .BUF>)>
+      <COND (<G=? <LENGTH .BUF> .MAX-HEADER-BYTES>
+             <RETURN '#FALSE ("HEADER-TOO-LARGE")>)>>>>
+
+<DEFINE SERVER-HANDLE-PARSED (REQ)
+  <COND (<GASSIGNED? APP-HANDLE-REQUEST>
+         <APP-HANDLE-REQUEST .REQ>)
+        (T
+         <PROG ((METHOD <NTH .REQ 1>) (PATH <NTH .REQ 3>) (HEAD? <=? <NTH .REQ 1> "HEAD">))
+           <COND (<AND <=? .PATH "/"> <OR <=? .METHOD "GET"> <=? .METHOD "HEAD">>>
+                  <HTTP-BUILD-RESPONSE "200 OK" "text/plain; charset=utf-8"
+                                       "hello from MDL" "" .HEAD?>)
+                 (<=? .PATH "/">
+                  <HTTP-BUILD-RESPONSE "405 Method Not Allowed" "text/plain; charset=utf-8"
+                                       "Method Not Allowed"
+                                       <STRING "Allow: GET, HEAD" ,HTTP-CRLF> .HEAD?>)
+                 (T
+                  <HTTP-BUILD-RESPONSE "404 Not Found" "text/plain; charset=utf-8"
+                                       "Not Found" "" .HEAD?>)>>)>>
+
+<DEFINE HANDLE-CONNECTION-BODY (CONN)
+  <PROG ((RAW <READ-HTTP-REQUEST .CONN
+                                 ,HTTP-MAX-HEADER-BYTES
+                                 ,HTTP-IDLE-READ-TIMEOUT-MS
+                                 ,HTTP-REQUEST-DEADLINE-MS>)
+         REQ RESP REASON HEAD-ONLY? (WRES T))
+    <COND (<NOT .RAW>
+           <COND (<AND <TYPE? .RAW FALSE> <G=? <LENGTH .RAW> 1>>
+                  <SET REASON <NTH .RAW 1>>
+                  <COND (<OR <=? .REASON "HEADER-TOO-LARGE">
+                             <=? .REASON "DEADLINE-EXCEEDED">
+                             <=? .REASON "READ-TIMEOUT">>
+                         <SET RESP <HTTP-ERROR-RESPONSE .REASON %<>>>
+                         <SET WRES <TCP-WRITE .CONN .RESP ,HTTP-WRITE-TIMEOUT-MS>>)>)>)
+          (T
+           <SET REQ <HTTP-PARSE-REQUEST .RAW>>
+           <COND (<NOT .REQ>
+                  <SET REASON <NTH .REQ 1>>
+                  <SET HEAD-ONLY? <AND <G=? <LENGTH .REQ> 2> <=? <NTH .REQ 2> "HEAD">>>
+                  <SET RESP <HTTP-ERROR-RESPONSE .REASON .HEAD-ONLY?>>)
+                 (T
+                  <SET RESP <SERVER-HANDLE-PARSED .REQ>>)>
+           <SET WRES <TCP-WRITE .CONN .RESP ,HTTP-WRITE-TIMEOUT-MS>>)>
+    <COND (<NOT .WRES>
+           <PRINC "Write failed or timed out">
+           <CRLF>)>
+    T>>
 
 <DEFINE HANDLE-CONNECTION (CONN)
-  <PROG ((RAW <READ-HTTP-REQUEST .CONN ,HTTP-MAX-REQUEST-BYTES ,HTTP-READ-TIMEOUT-MS>)
-         RESP)
-    <COND (<NOT .RAW>
-           <COND (<AND <TYPE? .RAW FALSE>
-                       <G=? <LENGTH .RAW> 1>
-                       <OR <=? <NTH .RAW 1> "TOO-LARGE">
-                           <=? <NTH .RAW 1> "INCOMPLETE">>>
-                  <SET RESP <HTTP-BUILD-RESPONSE "400 Bad Request" "Bad Request">>
-                  <TCP-WRITE .CONN .RESP>)>)
-          (T
-           <SET RESP <HTTP-DISPATCH .RAW>>
-           <TCP-WRITE .CONN .RESP>)>
-    <TCP-CLOSE .CONN>
-    T>>
+  <UNWIND
+   <HANDLE-CONNECTION-BODY .CONN>
+   <TCP-CLOSE .CONN>>
+  <TCP-CLOSE .CONN>
+  T>
 
 <DEFINE START-SERVER (HOST PORT)
   <PROG (LISTENER BOUND-PORT CONN (OK T))
@@ -62,17 +100,19 @@
     <PRINC ":">
     <PRINC <UNPARSE .BOUND-PORT>>
     <CRLF>
-    <REPEAT ()
-      <SET CONN <TCP-ACCEPT .LISTENER>>
-      <COND (<NOT .CONN>
-             <PRINC "Accept failed">
-             <COND (<AND <TYPE? .CONN FALSE> <G=? <LENGTH .CONN> 2>>
-                    <PRINC " (">
-                    <PRINC <NTH .CONN 2>>
-                    <PRINC ")">)>
-             <CRLF>
-             <SET OK %<>>
-             <RETURN %<>>)>
-      <HANDLE-CONNECTION .CONN>>
+    <UNWIND
+     <REPEAT ()
+       <SET CONN <TCP-ACCEPT .LISTENER>>
+       <COND (<NOT .CONN>
+              <PRINC "Accept failed">
+              <COND (<AND <TYPE? .CONN FALSE> <G=? <LENGTH .CONN> 2>>
+                     <PRINC " (">
+                     <PRINC <NTH .CONN 2>>
+                     <PRINC ")">)>
+              <CRLF>
+              <SET OK %<>>
+              <RETURN %<>>)>
+       <HANDLE-CONNECTION .CONN>>
+     <TCP-CLOSE-LISTENER .LISTENER>>
     <TCP-CLOSE-LISTENER .LISTENER>
     .OK>>

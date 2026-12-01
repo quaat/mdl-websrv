@@ -7,7 +7,8 @@
          racket/path
          racket/runtime-path
          mdl/runtime/core
-         "tcp_bridge.rkt")
+         "tcp_bridge.rkt"
+         "host_ext.rkt")
 
 (define-runtime-path here ".")
 
@@ -30,6 +31,7 @@
            ctx
            (lambda ()
              (install-tcp-subrs! bridge)
+             (install-clock-subrs!)
              (load-mdl-file! (build-path here "http.mdl"))
              (load-mdl-file! (build-path here "server.mdl"))
              (define ok (mdl-apply (mdl-atom "START-SERVER") host port))

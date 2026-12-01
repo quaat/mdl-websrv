@@ -1,6 +1,7 @@
 #lang racket/base
 
 ;; Minimal general-purpose TCP socket interoperability layer for MDL.
+;; Uses symmetrical 1-to-1 Latin-1 byte-string encoding on TCP-READ / TCP-WRITE.
 ;; Contains ZERO HTTP logic: no parsing, no routing, no headers, no response strings.
 
 (require racket/tcp
@@ -21,7 +22,7 @@
   (listeners connections [next-id #:mutable])
   #:transparent)
 
-(struct tcp-conn-entry (in out) #:transparent)
+(struct tcp-conn-entry (in out [abandoned? #:mutable]) #:transparent)
 
 (define (make-tcp-bridge)
   (tcp-bridge (make-hasheqv) (make-hasheqv) 1))
@@ -39,11 +40,22 @@
   (with-handlers ([exn:fail? void])
     (tcp-close l)))
 
+(define (safe-abandon-or-close-in! in abandoned?)
+  (with-handlers ([exn:fail? void])
+    (if (and abandoned? (tcp-port? in))
+        (tcp-abandon-port in)
+        (close-input-port in))))
+
+(define (safe-abandon-or-close-out! out abandoned?)
+  (with-handlers ([exn:fail? void])
+    (if (and abandoned? (tcp-port? out))
+        (tcp-abandon-port out)
+        (close-output-port out))))
+
 (define (safe-close-conn! entry)
-  (with-handlers ([exn:fail? void])
-    (close-input-port (tcp-conn-entry-in entry)))
-  (with-handlers ([exn:fail? void])
-    (close-output-port (tcp-conn-entry-out entry))))
+  (define abandoned? (tcp-conn-entry-abandoned? entry))
+  (safe-abandon-or-close-in! (tcp-conn-entry-in entry) abandoned?)
+  (safe-abandon-or-close-out! (tcp-conn-entry-out entry) abandoned?))
 
 (define (tcp-bridge-close-all! bridge)
   (for ([entry (in-list (hash-values (tcp-bridge-connections bridge)))])
@@ -64,6 +76,13 @@
       (mdl-word-bits base)
       base))
 
+(define (byte-string->bytes who s)
+  (for ([ch (in-string s)])
+    (when (> (char->integer ch) 255)
+      (error who "TCP-WRITE requires byte-range characters (0..255), got code ~a"
+             (char->integer ch))))
+  (string->bytes/latin-1 s))
+
 (define (install-tcp-subrs! bridge)
   (define listener-type-atom (mdl-atom "TCP-LISTENER"))
   (define conn-type-atom (mdl-atom "TCP-CONN"))
@@ -71,6 +90,7 @@
   (define t-atom (mdl-root-atom "T"))
 
   ;; Register modern opaque handle types using native MDL NEWTYPE over FIX.
+  ;; Note: typed integer handles are a programmer type-safety discipline, not a security sandbox.
   (mdl-apply (mdl-root-atom "NEWTYPE") listener-type-atom fix-atom)
   (mdl-apply (mdl-root-atom "NEWTYPE") conn-type-atom fix-atom)
 
@@ -118,12 +138,11 @@
                         (mdl-false (list "ACCEPT-FAILED" (exn-message e))))])
        (define-values (in out) (tcp-accept/enable-break listener))
        (define id (alloc-id! bridge))
-       (hash-set! (tcp-bridge-connections bridge) id (tcp-conn-entry in out))
+       (hash-set! (tcp-bridge-connections bridge) id (tcp-conn-entry in out #f))
        (mdl-chtype id conn-type-atom))))
 
-  ;; (TCP-READ conn max-bytes timeout-ms) -> STRING | #FALSE ("TIMEOUT" | "READ-FAILED" msg)
-  ;; Uses latin-1 decoding (total 1-to-1 byte/char mapping) so malformed raw bytes
-  ;; reach MDL rather than raising host UTF-8 decoding exceptions.
+  ;; (TCP-READ conn max-bytes timeout-ms) -> byte-STRING | #FALSE ("TIMEOUT" | "READ-FAILED" msg)
+  ;; Uses 1-to-1 Latin-1 byte-to-char mapping so raw wire bytes reach MDL losslessly.
   (mdl-define-subr!
    (mdl-atom "TCP-READ")
    (lambda (conn-handle max-bytes timeout-ms)
@@ -146,19 +165,43 @@
             [(eof-object? n) ""]
             [else (bytes->string/latin-1 (subbytes buf 0 n))])]))))
 
-  ;; (TCP-WRITE conn data) -> T | #FALSE ("WRITE-FAILED" msg)
+  ;; (TCP-WRITE conn byte-str [timeout-ms]) -> T | #FALSE ("WRITE-TIMEOUT" | "WRITE-FAILED" msg)
+  ;; Uses an absolute monotonic write deadline and write-bytes-avail-evt for partial writes.
+  ;; On timeout, abandons the TCP port so subsequent TCP-CLOSE will not block flushing.
   (mdl-define-subr!
    (mdl-atom "TCP-WRITE")
-   (lambda (conn-handle data)
+   (lambda (conn-handle data [timeout-ms 5000])
      (define entry (get-live-conn 'TCP-WRITE conn-handle))
      (define data-str (mdl-string-snapshot 'TCP-WRITE data "TCP-WRITE expects a STRING"))
+     (unless (and (exact-integer? timeout-ms) (>= timeout-ms 0))
+       (error 'TCP-WRITE "TCP-WRITE expects a non-negative FIX timeout-ms"))
+     (define bs (byte-string->bytes 'TCP-WRITE data-str))
      (define out (tcp-conn-entry-out entry))
+     (define total (bytes-length bs))
+     (define deadline (+ (current-inexact-monotonic-milliseconds) timeout-ms))
      (with-handlers ([exn:fail?
                       (lambda (e)
                         (mdl-false (list "WRITE-FAILED" (exn-message e))))])
-       (write-bytes (string->bytes/utf-8 data-str) out)
-       (flush-output out)
-       t-atom)))
+       (let loop ([offset 0])
+         (cond
+           [(>= offset total) t-atom]
+           [else
+            (define rem-ms (- deadline (current-inexact-monotonic-milliseconds)))
+            (cond
+              [(<= rem-ms 0)
+               (set-tcp-conn-entry-abandoned?! entry #t)
+               (safe-abandon-or-close-out! out #t)
+               (mdl-false (list "WRITE-TIMEOUT"))]
+              [else
+               (define ready (sync/timeout/enable-break (/ rem-ms 1000.0) out))
+               (cond
+                 [(not ready)
+                  (set-tcp-conn-entry-abandoned?! entry #t)
+                  (safe-abandon-or-close-out! out #t)
+                  (mdl-false (list "WRITE-TIMEOUT"))]
+                 [else
+                  (define n (write-bytes-avail* bs out offset total))
+                  (loop (+ offset (or n 0)))])])])))))
 
   ;; (TCP-CLOSE conn) -> T (idempotent)
   (mdl-define-subr!
@@ -185,9 +228,6 @@
   (void))
 
 ;; Load a `#lang mdl` file into the currently active `mdl-context`.
-;; Uses a fresh empty base namespace with shared `mdl/runtime/core` and
-;; `mdl/lang/main` attachments so multiple isolated contexts can load the
-;; same `.mdl` file independently (e.g., across test cases).
 (define (load-mdl-file! path)
   (define ns (make-base-empty-namespace))
   (define anchor-ns (namespace-anchor->namespace bridge-anchor))
