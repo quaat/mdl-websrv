@@ -3,7 +3,7 @@
 ;"TCP server lifecycle and connection loop in MDL."
 
 <DEFINE READ-HTTP-REQUEST (CONN MAX-BYTES TIMEOUT-MS)
-  <PROG ((BUF "") REMAINING CHUNK)
+  <PROG ((BUF "") REMAINING CHUNK END-MATCH HEADER-LEN)
     <REPEAT ()
       <SET REMAINING <+ 1 <- .MAX-BYTES <LENGTH .BUF>>>>
       <SET CHUNK <TCP-READ .CONN .REMAINING .TIMEOUT-MS>>
@@ -16,10 +16,15 @@
              <COND (<G? <LENGTH .BUF> 0> <RETURN .BUF>)
                    (T <RETURN '#FALSE ("EMPTY-EOF")>)>)>
       <SET BUF <STRING .BUF .CHUNK>>
+      <SET END-MATCH <MEMBER ,HTTP-HEADER-END .BUF>>
+      <COND (.END-MATCH
+             <SET HEADER-LEN <- <LENGTH .BUF> <LENGTH .END-MATCH>>>
+             <COND (<G? .HEADER-LEN .MAX-BYTES>
+                    <RETURN '#FALSE ("TOO-LARGE")>)
+                   (T
+                    <RETURN .BUF>)>)>
       <COND (<G? <LENGTH .BUF> .MAX-BYTES>
-             <RETURN '#FALSE ("TOO-LARGE")>)>
-      <COND (<MEMBER ,HTTP-HEADER-END .BUF>
-             <RETURN .BUF>)>>>>
+             <RETURN '#FALSE ("TOO-LARGE")>)>>>>
 
 <DEFINE HANDLE-CONNECTION (CONN)
   <PROG ((RAW <READ-HTTP-REQUEST .CONN ,HTTP-MAX-REQUEST-BYTES ,HTTP-READ-TIMEOUT-MS>)
@@ -37,8 +42,8 @@
     <TCP-CLOSE .CONN>
     T>>
 
-<DEFINE START-SERVER (HOST PORT "OPT" (MAX-REQUESTS 0))
-  <PROG (LISTENER BOUND-PORT SERVED CONN)
+<DEFINE START-SERVER (HOST PORT)
+  <PROG (LISTENER BOUND-PORT CONN (OK T))
     <SET LISTENER <TCP-LISTEN .HOST .PORT>>
     <COND (<NOT .LISTENER>
            <PRINC "Failed to bind ">
@@ -57,13 +62,17 @@
     <PRINC ":">
     <PRINC <UNPARSE .BOUND-PORT>>
     <CRLF>
-    <SET SERVED 0>
     <REPEAT ()
       <SET CONN <TCP-ACCEPT .LISTENER>>
-      <COND (<NOT .CONN> <RETURN T>)>
-      <HANDLE-CONNECTION .CONN>
-      <SET SERVED <+ .SERVED 1>>
-      <COND (<AND <G? .MAX-REQUESTS 0> <G=? .SERVED .MAX-REQUESTS>>
-             <RETURN T>)>>
+      <COND (<NOT .CONN>
+             <PRINC "Accept failed">
+             <COND (<AND <TYPE? .CONN FALSE> <G=? <LENGTH .CONN> 2>>
+                    <PRINC " (">
+                    <PRINC <NTH .CONN 2>>
+                    <PRINC ")">)>
+             <CRLF>
+             <SET OK %<>>
+             <RETURN %<>>)>
+      <HANDLE-CONNECTION .CONN>>
     <TCP-CLOSE-LISTENER .LISTENER>
-    T>>
+    .OK>>

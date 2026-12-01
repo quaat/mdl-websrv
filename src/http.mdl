@@ -26,13 +26,13 @@
       <COND (<OR <L? .C 65> <G? .C 90>> <RETURN %<>>)>
       <SET I <+ .I 1>>>>>
 
-<DEFINE HTTP-VALID-TARGET? (T)
-  <PROG ((LEN <LENGTH .T>) (I 1) C)
+<DEFINE HTTP-VALID-TARGET? (TARGET)
+  <PROG ((LEN <LENGTH .TARGET>) (I 1) C)
     <COND (<0? .LEN> <RETURN %<>>)>
-    <COND (<N=? <ASCII <NTH .T 1>> 47> <RETURN %<>>)>
+    <COND (<N=? <ASCII <NTH .TARGET 1>> 47> <RETURN %<>>)>
     <REPEAT ()
       <COND (<G? .I .LEN> <RETURN T>)>
-      <SET C <ASCII <NTH .T .I>>>
+      <SET C <ASCII <NTH .TARGET .I>>>
       <COND (<OR <L? .C 33> <G? .C 126>> <RETURN %<>>)>
       <SET I <+ .I 1>>>>>
 

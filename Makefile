@@ -4,6 +4,7 @@ SHELL := /bin/bash
 MDL_RACKET_DIR ?= ../mdl-racket
 MDL_RACKET_ABS := $(abspath $(MDL_RACKET_DIR))
 export PLTCOLLECTS := $(MDL_RACKET_ABS):$(PLTCOLLECTS)
+export TMPDIR ?= /tmp
 
 HOST ?= 127.0.0.1
 PORT ?= 9890
@@ -23,7 +24,7 @@ test:
 	@$(RACO) test tests/tcp_bridge_test.rkt tests/http_unit_test.rkt tests/integration_test.rkt
 
 check: setup
-	@$(RACKET) src/hello_check.mdl >/dev/null
+	@$(RACKET) src/hello_check.mdl | grep -qx "hello from MDL"
 	@$(MAKE) test
 
 clean:

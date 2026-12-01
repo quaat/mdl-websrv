@@ -17,7 +17,7 @@
 
 (test-case "Gate G2: MDL program controls TCP listen, accept, read, write, and close"
   (define-values (ctx bridge _out) (make-test-context))
-  (define tmp-mdl (make-temporary-file "/tmp/mdl-echo-~a.mdl"))
+  (define tmp-mdl (make-temporary-file "mdl-echo-~a.mdl" #f (or (getenv "TMPDIR") "/tmp")))
   (dynamic-wind
     void
     (lambda ()
