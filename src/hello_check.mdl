@@ -1,0 +1,9 @@
+#lang mdl
+
+;"Standalone #lang mdl verification program for Gate G1."
+
+<DEFINE GREET ()
+  <PRINC "hello from MDL">
+  <CRLF>>
+
+<GREET>
