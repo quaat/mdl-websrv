@@ -18,7 +18,11 @@
              <RETURN '#FALSE ("HEADER-TOO-LARGE")>)>
       <SET CHUNK <TCP-READ .CONN .REMAINING .WAIT-MS>>
       <COND (<NOT .CHUNK>
-             <COND (<G? <LENGTH .BUF> 0> <RETURN '#FALSE ("READ-TIMEOUT")>)
+             <COND (<AND <G? <LENGTH .BUF> 0>
+                         <TYPE? .CHUNK FALSE>
+                         <G=? <LENGTH .CHUNK> 1>
+                         <=? <NTH .CHUNK 1> "TIMEOUT">>
+                    <RETURN '#FALSE ("READ-TIMEOUT")>)
                    (T <RETURN .CHUNK>)>)>
       <COND (<0? <LENGTH .CHUNK>>
              <COND (<G? <LENGTH .BUF> 0> <RETURN .BUF>)

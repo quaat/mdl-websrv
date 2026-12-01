@@ -130,6 +130,8 @@
                    "GET / HTTP/1.1\r\nHost: user@localhost\r\n\r\n"
                    "GET / HTTP/1.1\r\nHost: localhost:abc\r\n\r\n"
                    "GET / HTTP/1.1\r\nHost: localhost:\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: localhost:99999\r\n\r\n"
+                   "GET / HTTP/1.1\r\nHost: [1.2.3]\r\n\r\n"
                    "GET / HTTP/1.0\r\nHost: bad host\r\n\r\n"
                    ;; Obsolete line folding (obs-fold)
                    "GET / HTTP/1.1\r\nHost: localhost\r\n folded: x\r\n\r\n"

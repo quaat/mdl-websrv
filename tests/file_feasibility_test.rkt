@@ -113,6 +113,7 @@
          (mdl-apply (mdl-atom "TCP-CLOSE") conn)
          (mdl-apply (mdl-atom "TCP-CLOSE-LISTENER") l)
          (close-output-port co)
+         (check-not-false (sync/timeout 3 ci) "timed out waiting for TCP-WRITE data")
          (define wire (read-bytes (add1 (bytes-length rich-bytes)) ci))
          (close-input-port ci)
          (check-equal? wire rich-bytes)

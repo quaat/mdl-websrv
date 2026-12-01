@@ -139,6 +139,16 @@
       <COND (<N=? <ASCII <NTH .S .I>> 48> <RETURN %<>>)>
       <SET I <+ .I 1>>>>>
 
+<DEFINE HTTP-VALID-PORT? (S)
+  <PROG ((LEN <LENGTH .S>) (I 1) (ACC 0) C)
+    <COND (<OR <0? .LEN> <G? .LEN 5>> <RETURN %<>>)>
+    <REPEAT ()
+      <COND (<G? .I .LEN> <RETURN <L=? .ACC 65535>>)>
+      <SET C <ASCII <NTH .S .I>>>
+      <COND (<OR <L? .C 48> <G? .C 57>> <RETURN %<>>)>
+      <SET ACC <+ <* .ACC 10> <- .C 48>>>
+      <SET I <+ .I 1>>>>>
+
 <DEFINE HTTP-HOST-REGNAME? (S)
   <PROG ((LEN <LENGTH .S>) (I 1) C)
     <COND (<0? .LEN> <RETURN %<>>)>
@@ -158,6 +168,7 @@
 <DEFINE HTTP-IPV6-LITERAL? (S)
   <PROG ((LEN <LENGTH .S>) (I 1) C)
     <COND (<0? .LEN> <RETURN %<>>)>
+    <COND (<NOT <MEMBER ":" .S>> <RETURN %<>>)>
     <REPEAT ()
       <COND (<G? .I .LEN> <RETURN T>)>
       <SET C <ASCII <NTH .S .I>>>
@@ -180,14 +191,14 @@
            <SET AFTER <REST .CLOSE-MATCH 1>>
            <COND (<0? <LENGTH .AFTER>> <RETURN T>)
                  (<AND <G? <LENGTH .AFTER> 1> <=? <ASCII <NTH .AFTER 1>> 58>>
-                  <RETURN <HTTP-DIGITS? <REST .AFTER 1>>>)
+                  <RETURN <HTTP-VALID-PORT? <REST .AFTER 1>>>)
                  (T <RETURN %<>>)>)>
     <SET COLON-MATCH <MEMBER ":" .H>>
     <COND (.COLON-MATCH
            <SET HOST-PART <SUBSTRUC .H 0 <- .LEN <LENGTH .COLON-MATCH>>>>
            <SET PORT-PART <REST .COLON-MATCH 1>>
            <AND <HTTP-HOST-REGNAME? .HOST-PART>
-                <HTTP-DIGITS? .PORT-PART>>)
+                <HTTP-VALID-PORT? .PORT-PART>>)
           (T
            <HTTP-HOST-REGNAME? .H>)>>>
 

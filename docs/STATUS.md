@@ -28,9 +28,9 @@
 | H1 | HTTP and network hardening | PASS | [H1-http-network-hardening.md](evidence/H1-http-network-hardening.md) |
 | H2 | Byte representation and file-access feasibility | PASS | [H2-byte-and-file-feasibility.md](evidence/H2-byte-and-file-feasibility.md) |
 | H3 | File-backed HTML application | PASS | [H3-file-backed-html.md](evidence/H3-file-backed-html.md) |
-| H4 | Adversarial reliability and review | IN_PROGRESS | — |
-| H5 | Reproducible delivery | NOT RUN | — |
+| H4 | Adversarial reliability and review | PASS | [H4-reliability.md](evidence/H4-reliability.md), [H4-adversarial-review.md](evidence/H4-adversarial-review.md) |
+| H5 | Reproducible delivery | IN_PROGRESS | — |
 
 ## Next Action
 
-Execute Gate H4: browser DOM/navigation acceptance on port 9890 and independent adversarial review (Section 6.4), then resolve any blocking findings.
+Complete Gate H5: add `.github/workflows/ci.yml`, update `info.rkt`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `README.md`, and `docs/reviews/phase2-review-disposition.md`, verify clean upstream checkout, and deliver final report.

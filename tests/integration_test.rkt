@@ -7,9 +7,15 @@
          racket/file
          racket/string
          racket/system
-         racket/runtime-path)
+         racket/runtime-path
+         mdl/runtime/core
+         "../src/tcp_bridge.rkt"
+         "../src/host_ext.rkt")
 
 (define-runtime-path main-rkt-path "../src/main.rkt")
+(define-runtime-path http-mdl-path "../src/http.mdl")
+(define-runtime-path app-mdl-path "../src/app.mdl")
+(define-runtime-path server-mdl-path "../src/server.mdl")
 (define-runtime-path www-dir-path "../www")
 (define racket-exe (find-executable-path "racket"))
 (define curl-exe (find-executable-path "curl"))
@@ -49,17 +55,28 @@
   (close-output-port in)
   (values proc out err))
 
+(define (read-available-bounded port [timeout-sec 0.5])
+  (define out (open-output-bytes))
+  (define buf (make-bytes 4096))
+  (let loop ()
+    (when (sync/timeout timeout-sec port)
+      (define n (read-bytes-avail!* buf port))
+      (when (and (exact-positive-integer? n) (> n 0))
+        (write-bytes buf out 0 n)
+        (loop))))
+  (bytes->string/utf-8 (get-output-bytes out)))
+
 (define (wait-for-readiness proc out err [timeout-sec 10])
   (define line (read-line-timeout out timeout-sec))
   (unless (string? line)
-    (define err-txt (if (sync/timeout 0.1 err) (port->string err) ""))
     (subprocess-kill proc #t)
-    (subprocess-wait proc)
+    (sync/timeout 2 proc)
+    (define err-txt (read-available-bounded err 0.2))
     (error 'wait-for-readiness "server failed to emit readiness line (stderr: ~a)" err-txt))
   (define m (regexp-match #px"^MDL HTTP server listening on http://([^:]+):([0-9]+)$" line))
   (unless m
     (subprocess-kill proc #t)
-    (subprocess-wait proc)
+    (sync/timeout 2 proc)
     (error 'wait-for-readiness "unexpected readiness line: ~s" line))
   (values (cadr m) (string->number (caddr m))))
 
@@ -68,11 +85,11 @@
   (define done (sync/timeout 5 proc))
   (unless done
     (subprocess-kill proc #t)
-    (subprocess-wait proc)
+    (sync/timeout 2 proc)
     (fail "server did not exit promptly on SIGINT"))
   (define status (subprocess-status proc))
-  (define out-tail (if (sync/timeout 1 out) (port->string out) ""))
-  (define err-txt (if (sync/timeout 1 err) (port->string err) ""))
+  (define out-tail (read-available-bounded out 0.5))
+  (define err-txt (read-available-bounded err 0.2))
   (close-input-port out)
   (close-input-port err)
   (check-equal? status 0 (format "expected exit 0 on SIGINT, got ~a (stderr: ~a)" status err-txt))
@@ -240,17 +257,26 @@
 
       ;; 8. Network reliability: abrupt EOF, partial EOF, partial timeout, silent timeout, slow trickle
       (let-values ([(in0 out0) (tcp-connect host p)])
-        (close-output-port out0)
-        (close-input-port in0))
+        (dynamic-wind
+          void
+          (lambda () (void))
+          (lambda ()
+            (with-handlers ([exn:fail? void]) (close-output-port out0))
+            (with-handlers ([exn:fail? void]) (close-input-port in0)))))
 
       (let-values ([(in1 out1) (tcp-connect host p)])
-        (write-bytes #"GET /" out1)
-        (flush-output out1)
-        (close-output-port out1)
-        (define resp-part (read-all-bytes-bounded in1 5))
-        (close-input-port in1)
-        (check-regexp-match #rx"^HTTP/1\\.1 400 Bad Request\r\n"
-                            (bytes->string/latin-1 resp-part)))
+        (dynamic-wind
+          void
+          (lambda ()
+            (write-bytes #"GET /" out1)
+            (flush-output out1)
+            (close-output-port out1)
+            (define resp-part (read-all-bytes-bounded in1 5))
+            (check-regexp-match #rx"^HTTP/1\\.1 400 Bad Request\r\n"
+                                (bytes->string/latin-1 resp-part)))
+          (lambda ()
+            (with-handlers ([exn:fail? void]) (close-output-port out1))
+            (with-handlers ([exn:fail? void]) (close-input-port in1)))))
 
       (let-values ([(in2 out2) (tcp-connect host p)])
         (dynamic-wind
@@ -307,7 +333,7 @@
       ;; 10. Graceful SIGINT shutdown and port release
       (stop-server-gracefully proc out err)
       (define relisten (tcp-listen p 4 #t "127.0.0.1"))
-      (tcp-close relisten))
+      (dynamic-wind void void (lambda () (tcp-close relisten))))
     (lambda ()
       (when (eq? (subprocess-status proc) 'running)
         (subprocess-kill proc #t)
@@ -454,23 +480,108 @@
       (delete-directory/files doc-root)
       (delete-directory/files outside-dir))))
 
-(test-case "Integration: occupied port causes clear non-zero startup failure"
-  (define blocker (tcp-listen 0 4 #t "127.0.0.1"))
-  (define-values (_h occupied-port __ ___) (tcp-addresses blocker #t))
+(test-case "Integration E: HTTP server recovers from stalled-reader write backpressure timeout"
+  ;; Controlled 8 MiB fixture exceeds Linux loopback SO_SNDBUF+SO_RCVBUF so
+  ;; START-SERVER -> APP-HANDLE-REQUEST -> TCP-WRITE triggers WRITE-TIMEOUT.
+  (define doc-root (make-tmp-dir "mdl-bp-doc-~a"))
+  (define-values (out-in out-out) (make-pipe))
+  (define bridge (make-tcp-bridge))
+  (define ctx (make-mdl-context #:output-port out-out))
+  (define cust (make-custodian))
+  (define ci1 #f)
+  (define co1 #f)
   (dynamic-wind
     void
     (lambda ()
-      (define-values (proc out err) (start-server-process #:port occupied-port))
+      (display-to-file (make-bytes (* 8 1024 1024) 65) (build-path doc-root "index.html") #:exists 'replace)
+      (display-to-file #"<html><body><h1>Recovered</h1></body></html>"
+                       (build-path doc-root "about.html") #:exists 'replace)
+      (define server-thread
+        (parameterize ([current-custodian cust])
+          (thread
+           (lambda ()
+             (dynamic-wind
+               void
+               (lambda ()
+                 (with-handlers ([exn:break? void])
+                   (call-with-mdl-context
+                    ctx
+                    (lambda ()
+                      (install-tcp-subrs! bridge)
+                      (install-clock-subrs!)
+                      (install-file-subrs! doc-root)
+                      (load-mdl-file! http-mdl-path)
+                      (load-mdl-file! app-mdl-path)
+                      (load-mdl-file! server-mdl-path)
+                      ;; Override deadline & doc limit in this test context for fast deterministic backpressure
+                      (mdl-setg! (mdl-atom "APP-MAX-DOC-BYTES") (* 8 1024 1024))
+                      (mdl-setg! (mdl-atom "HTTP-WRITE-TIMEOUT-MS") 250)
+                      (mdl-apply (mdl-atom "START-SERVER") "127.0.0.1" 0)))))
+               (lambda () (tcp-bridge-close-all! bridge)))))))
+
+      (define ready-line (read-line-timeout out-in 5))
+      (check-true (string? ready-line))
+      (define m (regexp-match #px"^MDL HTTP server listening on http://127\\.0\\.0\\.1:([0-9]+)$" ready-line))
+      (check-not-false m)
+      (define port (string->number (cadr m)))
+
+      ;; Client 1 requests 8 MiB / and stops reading
+      (define-values (in1 out1) (tcp-connect "127.0.0.1" port))
+      (set! ci1 in1)
+      (set! co1 out1)
+      (write-bytes #"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n" out1)
+      (flush-output out1)
+
+      ;; Wait up to 3s for server to log write timeout without blocking
+      (define log-line (read-line-timeout out-in 3))
+      (check-equal? log-line "Write failed or timed out")
+
+      ;; Client 2 succeeds immediately on the same running server
+      (define r2 (raw-http-exchange "127.0.0.1" port #"GET /about.html HTTP/1.1\r\nHost: localhost\r\n\r\n" 5))
+      (define-values (h2 b2) (split-http-response r2))
+      (check-regexp-match #rx"^HTTP/1\\.1 200 OK\r\n" h2)
+      (check-equal? b2 #"<html><body><h1>Recovered</h1></body></html>")
+
+      (break-thread server-thread)
+      (check-not-false (sync/timeout 3 server-thread))
+      (define-values (lc cc) (tcp-bridge-stats bridge))
+      (check-equal? lc 0)
+      (check-equal? cc 0))
+    (lambda ()
+      (when ci1 (with-handlers ([exn:fail? void]) (close-input-port ci1)))
+      (when co1 (with-handlers ([exn:fail? void]) (close-output-port co1)))
+      (tcp-bridge-close-all! bridge)
+      (custodian-shutdown-all cust)
+      (with-handlers ([exn:fail? void]) (close-output-port out-out))
+      (with-handlers ([exn:fail? void]) (close-input-port out-in))
+      (delete-directory/files doc-root))))
+
+(test-case "Integration: occupied port causes clear non-zero startup failure"
+  (define blocker (tcp-listen 0 4 #t "127.0.0.1"))
+  (define-values (_h occupied-port __ ___) (tcp-addresses blocker #t))
+  (define proc #f)
+  (define out #f)
+  (define err #f)
+  (dynamic-wind
+    void
+    (lambda ()
+      (define-values (p o e) (start-server-process #:port occupied-port))
+      (set! proc p)
+      (set! out o)
+      (set! err e)
       (define done (sync/timeout 10 proc))
       (check-not-false done "server should exit promptly on occupied port")
       (define status (subprocess-status proc))
-      (define out-txt (if (sync/timeout 1 out) (port->string out) ""))
-      (define err-txt (if (sync/timeout 1 err) (port->string err) ""))
-      (close-input-port out)
-      (close-input-port err)
+      (define out-txt (read-available-bounded out 0.5))
+      (define err-txt (read-available-bounded err 0.2))
       (check-not-equal? status 0)
       (check-regexp-match #rx"Failed to bind" (string-append out-txt err-txt)))
     (lambda ()
+      (when (and proc (eq? (subprocess-status proc) 'running))
+        (subprocess-kill proc #t)
+        (sync/timeout 2 proc))
+      (when (and out (not (port-closed? out))) (close-input-port out))
+      (when (and err (not (port-closed? err))) (close-input-port err))
       (tcp-close blocker))))
 
 (test-case "Integration: default port 9890 serves www/index.html byte-identically to curl and releases port"
